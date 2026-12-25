@@ -129,12 +129,14 @@ fi') || return 1
 
 # ------------------------------------------------------------------------------------------------- vault
 
-# OneCLI says what went wrong as one JSON line. Make a sentence of it.
+# OneCLI says what went wrong as one JSON line, sometimes after a line of its own chatter. Make a sentence of it.
 onecli_why() { # file
   local raw why
-  raw=$(head -c 600 "$1" 2>/dev/null | tr '\n' ' ')
-  why=$(printf '%s' "$raw" | jq -r 'select(.error != null) | .error + (if .action then ". To fix: " + .action else "" end)' 2>/dev/null)
-  printf '%s' "${why:-${raw:-it gave no reason}}"
+  raw=$(head -c 1200 "$1" 2>/dev/null)
+  why=$(printf '%s\n' "$raw" | grep '^{' | tail -1 |
+    jq -r 'select(.error != null) | .error + (if .action then ". To fix: " + .action else "" end)' 2>/dev/null)
+  [ -n "$why" ] || why=$(printf '%s' "$raw" | tr '\n' ' ')
+  printf '%s' "${why:-it gave no reason}"
 }
 
 # Start one OneCLI session for a sandbox session, in the background. The answer lands in <dir>/session.json.
@@ -241,7 +243,7 @@ undo_new() {
 }
 
 cmd_new() {
-  local name="" id="" tmp ipid state host port files lock
+  local name="" id="" tmp ipid state host port files lock vs_seen
   while [ $# -gt 0 ]; do
     case "$1" in
       --json) JSON=1 ;;
@@ -290,6 +292,17 @@ cmd_new() {
   [ -n "$CUSTOM" ] && files+=(".config/rex-sandbox/custom.sh=$CUSTOM")
   provider_create "$name" "$ROOT/sandbox/setup.sh" "$tmp/created.id" "${files[@]}" >"$tmp/ready.id" &
   N_CPID=$!
+  # The vault answers long before the sandbox is ready. When it refuses (a wrong vault, a vault not named),
+  # say so now and not seconds later.
+  vs_seen=""
+  while kill -0 "$N_CPID" 2>/dev/null; do
+    if [ -z "$vs_seen" ] && ! kill -0 "$VS_PID" 2>/dev/null; then
+      vs_seen=1
+      [ -n "$(jq -r '.id // empty' "$tmp/session.json" 2>/dev/null)" ] ||
+        die "OneCLI did not start a session: $(onecli_why "$tmp/onecli.err")"
+    fi
+    sleep 0.1
+  done
   wait "$N_CPID"
   id=$(cat "$tmp/ready.id" 2>/dev/null)
   N_ID=$id
