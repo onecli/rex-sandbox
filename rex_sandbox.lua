@@ -1,0 +1,248 @@
+-- rex-sandbox: each Rex session in its own cloud sandbox, with one OneCLI session and no keys inside.
+--
+--   require("rex_sandbox").setup()                                   -- defaults below
+--   require("rex_sandbox").setup{ vault = "work", idle_minutes = 30 }
+--   require("rex_sandbox").setup{ keys = { new = "cmd+shift+n", sessions = "cmd+shift+b" } }
+--
+-- Every action runs the rex-sandbox command on the machine that runs your Rex server (your Mac, or an
+-- always-on machine). The plugin holds no token and makes no network calls of its own.
+
+local M = {}
+
+M.defaults = {
+  cli = "rex-sandbox",   -- the command's name or full path
+  category = "Sandbox",  -- the command palette group
+  label = nil,           -- a name for this machine, shown in titles and used in action names. nil: none
+  vault = nil,           -- the OneCLI vault a new session uses. nil: your default vault
+  services = nil,        -- which of the vault's services a session may use. nil: all
+  size = nil,            -- the sandbox size. nil: small
+  idle_minutes = nil,    -- stop a sandbox after this long with no activity. nil: 15
+  image = nil,           -- a saved image to start from. nil: a plain sandbox
+  custom = nil,          -- your own setup script. nil: ~/.config/rex-sandbox/custom.sh when it exists
+  keys = {               -- false leaves an action unbound
+    new = false,
+    sessions = false,
+  },
+}
+
+local HOME = os.getenv("HOME") or ""
+-- The Rex server's PATH is short on macOS, so look where installers put the command.
+local DIRS = { HOME .. "/.local/bin", "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin" }
+
+local function is_file(path)
+  local f = io.open(path, "r")
+  if f then f:close() return true end
+  return false
+end
+
+local function trim(s) return (tostring(s or ""):gsub("^%s+", ""):gsub("%s+$", "")) end
+
+local function slug(s) return (tostring(s):lower():gsub("[^%a%d]+", "_"):gsub("^_+", ""):gsub("_+$", "")) end
+
+-- The helper prints its steps on standard error. Its last line says what went wrong.
+local function last_line(s)
+  local last = ""
+  for line in tostring(s or ""):gmatch("[^\r\n]+") do
+    if trim(line) ~= "" then last = trim(line) end
+  end
+  return (last:gsub("^rex%-sandbox:%s*", ""))
+end
+
+function M.setup(opts)
+  opts = opts or {}
+  local cfg = {}
+  for k, v in pairs(M.defaults) do cfg[k] = v end
+  for k, v in pairs(opts) do if k ~= "keys" then cfg[k] = v end end
+  local keys = {}
+  for name, key in pairs(M.defaults.keys) do
+    keys[name] = key
+    if opts.keys and opts.keys[name] ~= nil then keys[name] = opts.keys[name] end
+  end
+  local PREFIX = cfg.label and ("sandbox_" .. slug(cfg.label) .. "_") or "sandbox_"
+  local TITLE = cfg.label and ("Sandbox (" .. cfg.label .. "): ") or "Sandbox: "
+
+  local bin_cache
+  local function bin()
+    if bin_cache and is_file(bin_cache) then return bin_cache end
+    local cli = cfg.cli
+    if cli:find("/") then
+      if is_file(cli) then bin_cache = cli return cli end
+      error(("rex-sandbox: no command at %s. Fix setup{ cli = ... } in your Rex config."):format(cli), 0)
+    end
+    for _, dir in ipairs(DIRS) do
+      if is_file(dir .. "/" .. cli) then bin_cache = dir .. "/" .. cli return bin_cache end
+    end
+    error(("rex-sandbox: can't find the %s command. Run the installer again, "
+      .. "or set setup{ cli = \"/full/path/to/%s\" }."):format(cli, cli), 0)
+  end
+
+  -- Run the helper and return its JSON answer, or raise one clear sentence.
+  local function run(args, timeout)
+    local argv = { bin() }
+    for _, a in ipairs(args) do argv[#argv + 1] = a end
+    local r, err = rex.exec(argv, { timeout = timeout or 28 })
+    if not r then error("rex-sandbox: the command didn't start: " .. tostring(err), 0) end
+    if r.timed_out then error("rex-sandbox: that took too long. It may still finish. Look again in a moment.", 0) end
+    if not r.ok then
+      local why = last_line(r.stderr ~= "" and r.stderr or r.stdout)
+      error("rex-sandbox: " .. (why ~= "" and why or "the command failed"), 0)
+    end
+    local out = trim(r.stdout)
+    if out == "" then return {} end
+    local j = rex.json.decode(out)
+    return type(j) == "table" and j or {}
+  end
+
+  -- The flags a new session gets from setup{}.
+  local function new_flags()
+    local f = {}
+    local function add(flag, value)
+      if value ~= nil and value ~= "" then
+        f[#f + 1] = flag
+        f[#f + 1] = tostring(value)
+      end
+    end
+    add("--vault", cfg.vault)
+    add("--services", cfg.services)
+    add("--size", cfg.size)
+    add("--idle", cfg.idle_minutes)
+    add("--image", cfg.image)
+    add("--custom", cfg.custom)
+    return f
+  end
+
+  local function connect(host)
+    if host and host ~= "" then rex.client.queue("client.host.connect", { host = host }) end
+  end
+
+  local function disconnect(host)
+    if host and host ~= "" then rex.client.queue("client.host.disconnect", { host = host }) end
+  end
+
+  local function new_session(name)
+    local args = { "new" }
+    if name and name ~= "" then args[#args + 1] = name end
+    args[#args + 1] = "--json"
+    for _, f in ipairs(new_flags()) do args[#args + 1] = f end
+    local res = run(args, 28)
+    connect(res.name)
+    return res
+  end
+
+  local function open(name, state)
+    if state ~= "awake" then run({ "wake", name, "--json" }, 28) end
+    connect(name)
+  end
+
+  local function state_icon(state)
+    if state == "awake" then return "bolt" end
+    if state == "asleep" then return "moon" end
+    return "cloud"
+  end
+
+  rex.action{
+    name = PREFIX .. "new",
+    title = TITLE .. "New Session",
+    category = cfg.category,
+    keywords = "sandbox cloud boat onecli vault create box",
+    args = { name = "string" },
+    run = function(ctx, args)
+      local name = args and args.name
+      if name == nil then
+        name = rex.ui.input{ title = "Session name", placeholder = "For example: api-fix. Leave blank for a random name" }
+        if name == nil then return end
+      end
+      return new_session(name)
+    end,
+  }
+
+  rex.action{
+    name = PREFIX .. "sessions",
+    title = TITLE .. "Sessions…",
+    category = cfg.category,
+    keywords = "sandbox cloud boat onecli open wake sleep delete box",
+    run = function()
+      local list = run({ "list", "--json" }, 20)
+      local items = {
+        { id = "__new__", title = "+ New session…", subtitle = "A fresh sandbox with vault access", icon = "plus" },
+      }
+      local by_name = {}
+      for _, s in ipairs(list) do
+        by_name[s.name] = s
+        items[#items + 1] = {
+          id = s.name,
+          title = s.name,
+          subtitle = ("%s · %s"):format(s.state or "unknown", s.id or ""),
+          icon = state_icon(s.state),
+        }
+      end
+      local choice = rex.ui.pick{ title = "Sandbox sessions", placeholder = "Filter sessions", items = items }
+      if not choice then return end
+
+      if choice == "__new__" then
+        local name = rex.ui.input{ title = "Session name", placeholder = "Leave blank for a random name" }
+        if name == nil then return end
+        return new_session(name)
+      end
+
+      local s = by_name[choice] or {}
+      local action = rex.ui.pick{
+        title = choice,
+        placeholder = "Choose what to do",
+        items = {
+          { id = "open", title = "Open", subtitle = s.state == "awake" and "Connect to it" or "Wake it, then connect", icon = "terminal" },
+          { id = "sleep", title = "Sleep", subtitle = "Stop the sandbox. Its disk is kept and it costs nothing while stopped", icon = "moon" },
+          { id = "delete", title = "Delete…", subtitle = "End its vault access and delete the sandbox for good", icon = "trash" },
+        },
+      }
+      if not action then return end
+
+      if action == "open" then
+        open(choice, s.state)
+      elseif action == "sleep" then
+        disconnect(choice)
+        run({ "sleep", choice }, 28)
+      elseif action == "delete" then
+        local sure = rex.ui.pick{
+          title = "Delete " .. choice .. " for good?",
+          placeholder = "Confirm",
+          items = {
+            { id = "cancel", title = "Cancel", subtitle = "Keep the sandbox and its files", icon = "xmark" },
+            { id = "delete", title = "Delete for good", subtitle = "Its vault access ends, the sandbox and every file in it are removed", icon = "trash" },
+          },
+        }
+        if sure == "delete" then
+          disconnect(choice)
+          run({ "delete", choice, "--yes" }, 28)
+        end
+      end
+    end,
+  }
+
+  -- For scripts: `rex do sandbox_list`, `rex do sandbox_open name=work`. No picker.
+  rex.action{
+    name = PREFIX .. "list",
+    title = TITLE .. "List (for scripts)",
+    category = cfg.category,
+    run = function() return run({ "list", "--json" }, 20) end,
+  }
+
+  rex.action{
+    name = PREFIX .. "open",
+    title = TITLE .. "Open by name (for scripts)",
+    category = cfg.category,
+    args = { name = "string" },
+    run = function(ctx, args)
+      if not (args and args.name and args.name ~= "") then error("rex-sandbox: say which session: name=<name>", 0) end
+      local res = run({ "wake", args.name, "--json" }, 28)
+      connect(args.name)
+      return res
+    end,
+  }
+
+  for name, key in pairs(keys) do
+    if key then rex.bind(key, PREFIX .. name) end
+  end
+end
+
+return M

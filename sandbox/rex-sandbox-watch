@@ -1,0 +1,115 @@
+#!/bin/bash
+# rex-sandbox-watch: runs inside a session's sandbox as a systemd service, with a clean environment (no vault proxy).
+# It decides when the sandbox is idle and stops it. It never needs your computer.
+#
+#   busy    a terminal had input or output recently, or the Rex session used real CPU
+#   idle    neither for IDLE_AFTER seconds                         -> stop this sandbox
+#   closed  no Rex session with a tab for CLOSE_AFTER seconds      -> end the OneCLI session, then stop
+#
+# Fail safe: while busy it pushes the provider's own stop timer forward. If this script dies, the provider
+# stops the sandbox by that timer.
+IDLE_AFTER=${IDLE_AFTER:-900}
+CLOSE_AFTER=${CLOSE_AFTER:-600}
+TTL=${TTL:-1800}
+EVERY=${EVERY:-20}
+CPU_PCT=${CPU_PCT:-5}
+S=$HOME/.local/state/rex-sandbox
+mkdir -p "$S"
+LOG=$S/watch.log
+log() { echo "$(date -u +%H:%M:%S) $*" >>"$LOG"; }
+
+# CPU used by the Rex server and every program in its terminals, in microseconds. Rex keeps each terminal in its
+# own cgroup under rex.service, so this leaves out system daemons, the provider's commands and this script.
+CG=/sys/fs/cgroup/user.slice/user-$(id -u).slice/user@$(id -u).service/app.slice/rex.service/cpu.stat
+cpu_usec() { awk '/^usage_usec/{print $2; f=1} END{if(!f) print 0}' "$CG" 2>/dev/null || echo 0; }
+
+# "self" only works in a Boat shell, so find this sandbox's id once. The in-sandbox key sees only its own sandbox.
+ID=${SANDBOX_ID:-}
+until [ -n "$ID" ] && [ "$ID" != null ]; do
+  ID=$(boat list --json 2>/dev/null | jq -r '(.sandboxes // [])[0].id // empty')
+  [ -n "$ID" ] || sleep 5
+done
+
+# Newest input or output on any pseudo terminal, as a Unix time.
+pty_last() {
+  local newest=0 t v p
+  for p in /dev/pts/[0-9]*; do
+    [ -e "$p" ] || continue
+    t=$(stat -c '%X %Y' "$p" 2>/dev/null) || continue
+    for v in $t; do [ "$v" -gt "$newest" ] && newest=$v; done
+  done
+  echo "$newest"
+}
+
+# Sessions that still have at least one tab. Typing exit in a session's last tab leaves the session listed with
+# no tabs (seen on Rex 1.0.1), so an empty session counts as closed. A failed call answers -1, never "closed".
+sessions() {
+  local ids n=0 s
+  ids=$(rex ls --json 2>/dev/null | jq -r '.sessions // [] | .[].session_id' 2>/dev/null) || { echo -1; return; }
+  for s in $ids; do
+    [ "$(rex window ls -s "$s" 2>/dev/null | tail -n +2 | wc -l)" -gt 0 ] && n=$((n + 1))
+  done
+  echo "$n"
+}
+
+now=$(date +%s)
+last_busy=$now
+last_tick=$now
+last_extend=0
+no_session_since=0
+prev_cpu=$(cpu_usec)
+log "start sandbox=$ID idle_after=$IDLE_AFTER close_after=$CLOSE_AFTER ttl=$TTL"
+
+while sleep "$EVERY"; do
+  now=$(date +%s)
+  # A long gap between two rounds means the sandbox slept. Start counting again.
+  if [ $((now - last_tick)) -gt $((EVERY * 3)) ]; then
+    log "woke after $((now - last_tick))s asleep"
+    last_busy=$now
+    no_session_since=0
+    prev_cpu=$(cpu_usec)
+    last_tick=$now
+    continue
+  fi
+  cpu=$(cpu_usec)
+  pct=$(((cpu - prev_cpu) / (10000 * (now - last_tick)))) # percent of ONE core
+  [ "$pct" -lt 0 ] && pct=0
+  prev_cpu=$cpu
+  last_tick=$now
+  pty=$(pty_last)
+  why=""
+  [ $((now - pty)) -lt $((EVERY * 2)) ] && why="terminal"
+  [ "$pct" -ge "$CPU_PCT" ] && why="${why:+$why+}cpu${pct}"
+  [ -e "$S/keep-awake" ] && [ "$(cat "$S/keep-awake")" -gt "$now" ] && why="${why:+$why+}keep-awake"
+
+  n=$(sessions)
+  if [ "$n" = 0 ]; then
+    [ "$no_session_since" = 0 ] && no_session_since=$now
+    if [ $((now - no_session_since)) -ge "$CLOSE_AFTER" ]; then
+      log "no Rex session for $((now - no_session_since))s: ending the OneCLI session and stopping"
+      bash -lc 'onecli disconnect --json' >>"$LOG" 2>&1
+      boat stop "$ID" --json >>"$LOG" 2>&1
+      sleep 120
+      continue
+    fi
+  else
+    no_session_since=0
+  fi
+
+  if [ -n "$why" ]; then
+    last_busy=$now
+    if [ $((now - last_extend)) -ge 300 ]; then
+      if boat extend "$ID" --ttl "$TTL" --json >/dev/null 2>&1; then
+        last_extend=$now
+        log "busy ($why), stop timer pushed"
+      else
+        log "busy ($why), could NOT push the stop timer"
+        last_extend=$((now - 240))
+      fi
+    fi
+  elif [ $((now - last_busy)) -ge "$IDLE_AFTER" ]; then
+    log "idle for $((now - last_busy))s: stopping"
+    boat stop "$ID" --json >>"$LOG" 2>&1
+    sleep 120
+  fi
+done

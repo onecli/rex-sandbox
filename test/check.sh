@@ -1,0 +1,35 @@
+#!/bin/sh
+# Loads rex_sandbox.lua into a throwaway Rex config and checks that its four actions load without errors,
+# with the right names and titles. Changes nothing in your own config and makes no sandbox.
+set -eu
+here=$(cd "$(dirname "$0")/.." && pwd)
+rex=${REX:-rex}
+command -v "$rex" >/dev/null 2>&1 || rex="/Applications/Rex.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex"
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+cp "$here/rex_sandbox.lua" "$tmp/rex_sandbox.lua"
+
+# check <label> <setup options> <pattern every action name must match> <pattern every title must match> <bindings>
+check() {
+  cat >"$tmp/init.lua" <<EOF
+local seen = {}
+local real = rex.action
+rex.action = function(def)
+  assert(def.name:match("$3"), "bad name: " .. def.name)
+  assert(def.title:match("$4"), "bad title: " .. def.title)
+  seen[#seen + 1] = def.name
+  return real(def)
+end
+require("rex_sandbox").setup{ $2 }
+rex.action = real
+EOF
+  out=$("$rex" config check "$tmp/init.lua") || { echo "$out"; echo "FAIL ($1): the config has errors" >&2; exit 1; }
+  echo "$out" | grep -q '^actions: 4$' || { echo "$out"; echo "FAIL ($1): expected 4 actions" >&2; exit 1; }
+  echo "$out" | grep -q "^bindings: $5\$" || { echo "$out"; echo "FAIL ($1): expected $5 bindings" >&2; exit 1; }
+  echo "ok ($1): 4 actions, $5 bindings"
+}
+
+check default '' '^sandbox_[a-z]+$' '^Sandbox: ' 0
+check keys 'keys = { new = "cmd+shift+n", sessions = "cmd+shift+b" }' '^sandbox_[a-z]+$' '^Sandbox: ' 2
+check label 'label = "Work Mac"' '^sandbox_work_mac_[a-z]+$' '^Sandbox %(Work Mac%): ' 0
+check options 'vault = "work", services = "github", size = "small", idle_minutes = 30' '^sandbox_[a-z]+$' '^Sandbox: ' 0

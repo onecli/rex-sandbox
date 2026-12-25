@@ -1,0 +1,417 @@
+#!/bin/bash
+# rex-sandbox: each Rex session in its own cloud sandbox, with one OneCLI session and no keys inside.
+#
+#   rex-sandbox new [name]       make a sandbox, connect it to your vault, open a Rex session in it
+#   rex-sandbox list             your sandbox sessions and whether each is awake
+#   rex-sandbox wake <name>      wake a sleeping sandbox and learn where it is now
+#   rex-sandbox sleep <name>     stop a sandbox. Its disk is kept and it costs nothing while stopped
+#   rex-sandbox delete <name>    end its OneCLI session and delete the sandbox
+#   rex-sandbox doctor           check that everything it needs is here and signed in
+#   rex-sandbox connect <name>   (used by ssh) carry one connection to the sandbox. Never wakes it
+#
+# Add --json to new, list and wake for one JSON answer on standard output.
+# Settings come from flags, then REX_SANDBOX_* variables, then ~/.config/rex-sandbox/config (KEY=value lines).
+umask 077
+export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
+
+# Where this script really lives (install.sh links ~/.local/bin/rex-sandbox to it).
+src=${BASH_SOURCE[0]}
+while [ -L "$src" ]; do
+  dir=$(cd -P "$(dirname "$src")" && pwd)
+  src=$(readlink "$src")
+  case "$src" in /*) ;; *) src=$dir/$src ;; esac
+done
+ROOT=$(cd -P "$(dirname "$src")/.." && pwd)
+SELF=$ROOT/bin/rex-sandbox
+
+STATE=${REX_SANDBOX_HOME:-$HOME/.config/rex-sandbox}
+mkdir -p "$STATE/sessions" "$STATE/ssh.d" "$STATE/known_hosts.d"
+
+# The config file holds plain KEY=value lines. It is read, never run. A variable already set wins.
+if [ -f "$STATE/config" ]; then
+  while IFS='=' read -r k v; do
+    case "$k" in
+      VAULT | SERVICES | SIZE | IDLE_MINUTES | CLOSE_MINUTES | IMAGE | CUSTOM | ONECLI | REX | KIND | PROVIDER | BOAT_ENVIRONMENT)
+        eval "cur=\${REX_SANDBOX_$k:-}"
+        # shellcheck disable=SC2154
+        [ -n "$cur" ] || export "REX_SANDBOX_$k=$v"
+        ;;
+    esac
+  done <"$STATE/config"
+fi
+VAULT=${REX_SANDBOX_VAULT:-}
+SERVICES=${REX_SANDBOX_SERVICES:-all}
+IDLE_MINUTES=${REX_SANDBOX_IDLE_MINUTES:-15}
+CLOSE_MINUTES=${REX_SANDBOX_CLOSE_MINUTES:-10}
+CUSTOM=${REX_SANDBOX_CUSTOM:-}
+[ -z "$CUSTOM" ] && [ -f "$STATE/custom.sh" ] && CUSTOM=$STATE/custom.sh
+ONECLI=${REX_SANDBOX_ONECLI:-onecli}
+REX=${REX_SANDBOX_REX:-rex}
+KIND=${REX_SANDBOX_KIND:-claude}
+PROVIDER=${REX_SANDBOX_PROVIDER:-boat}
+
+# shellcheck source=../providers/boat.sh
+. "$ROOT/providers/$PROVIDER.sh" || { echo "rex-sandbox: no provider named $PROVIDER" >&2; exit 2; }
+
+JSON=""
+say() { echo "rex-sandbox: $*" >&2; }
+die() { say "$*"; exit 1; }
+now_ms() { perl -MTime::HiRes=time -e 'printf "%d\n", time*1000' 2>/dev/null || echo "$(date +%s)000"; }
+need() { for c in "$@"; do command -v "$c" >/dev/null 2>&1 || die "the $c command is missing"; done; }
+valid_name() { printf '%s' "$1" | grep -Eq '^[a-z0-9][a-z0-9-]{0,30}$'; }
+session_file() { echo "$STATE/sessions/$1.json"; }
+field() { jq -r --arg k "$2" '.[$k] // empty' "$(session_file "$1")" 2>/dev/null; }
+have_session() { [ -f "$(session_file "$1")" ] || die "no sandbox session named $1. See: rex-sandbox list"; }
+use_rex() { [ "$REX" != none ] && command -v "$REX" >/dev/null 2>&1; }
+
+# The key your computer shows to sandboxes. Made once, used for nothing else.
+ensure_key() {
+  [ -f "$STATE/id_ed25519" ] && return 0
+  need ssh-keygen
+  ssh-keygen -q -t ed25519 -N "" -C rex-sandbox -f "$STATE/id_ed25519" || die "could not make an SSH key"
+}
+
+# Where ssh finds one sandbox. The address is looked up when ssh connects (see cmd_connect), so this entry
+# stays right when a sandbox comes back on another machine.
+write_ssh_entry() {
+  local name=$1 id=$2
+  cat >"$STATE/ssh.d/$name.conf" <<EOF
+Host $name.rex-sandbox
+  User $PROVIDER_USER
+  HostKeyAlias rex-sandbox-$id
+  UserKnownHostsFile "$STATE/known_hosts.d/$name"
+  StrictHostKeyChecking yes
+  IdentityFile "$STATE/id_ed25519"
+  IdentitiesOnly yes
+  ProxyCommand env REX_SANDBOX_HOME="$STATE" "$SELF" connect $name
+EOF
+}
+
+write_session() { # name id onecli_session host port [at]. "at" is when the address was learned, 0 for "ask again"
+  jq -n --arg name "$1" --arg id "$2" --arg sid "$3" --arg host "$4" --arg port "$5" \
+    --arg at "${6:-$(date +%s)}" --arg created "$(field "$1" created)" --arg now "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+    '{name: $name, id: $id, onecli_session: $sid, host: $host, port: $port, at: ($at | tonumber),
+      created: (if $created == "" then $now else $created end)}' >"$(session_file "$1").tmp" &&
+    mv "$(session_file "$1").tmp" "$(session_file "$1")"
+}
+
+# Read the sandbox's SSH host key through the provider and remember it under the session's own alias.
+learn_host_key() {
+  local name=$1 id=$2 key
+  key=$(provider_run "$id" 30 'cut -d" " -f1,2 /etc/ssh/ssh_host_ed25519_key.pub') || return 1
+  [ -n "$key" ] || return 1
+  echo "rex-sandbox-$id $key" >"$STATE/known_hosts.d/$name"
+}
+
+# ---------------------------------------------------------------------------------------------------- new
+
+# What "new" has made so far. Not local on purpose: the exit trap that undoes a failed "new" runs after
+# cmd_new has returned, and a local would be gone by then.
+N_NAME="" N_ID="" N_SID="" N_HOSTED="" N_OK="" N_TMP="" N_SPID="" N_T0=0
+
+step() { say "[$(($(now_ms) - N_T0)) ms] $*"; }
+
+# All or nothing. When a step fails, what the earlier steps made is removed again: a half-made session
+# would cost money and hold vault access that nobody is using.
+undo_new() {
+  [ -n "$N_NAME" ] || return 0
+  rmdir "$STATE/sessions/$N_NAME.lock" 2>/dev/null
+  if [ -z "$N_OK" ]; then
+    say "removing what was made"
+    if [ -n "$N_SPID" ] && [ -z "$N_SID" ]; then
+      wait "$N_SPID" 2>/dev/null
+      N_SID=$(jq -r '.id // empty' "$N_TMP/session.json" 2>/dev/null)
+    fi
+    [ -n "$N_SID" ] && "$ONECLI" sessions end "$N_SID" --yes >/dev/null 2>&1 && say "OneCLI session ended"
+    [ -n "$N_HOSTED" ] && "$REX" hosts remove "$N_NAME" >/dev/null 2>&1
+    [ -n "$N_ID" ] || N_ID=$(cat "$N_TMP/created.id" 2>/dev/null)
+    [ -n "$N_ID" ] && provider_delete "$N_ID" && say "sandbox $N_ID deleted"
+    rm -f "$(session_file "$N_NAME")" "$STATE/ssh.d/$N_NAME.conf" "$STATE/known_hosts.d/$N_NAME"
+  fi
+  [ -n "$N_TMP" ] && rm -rf "$N_TMP"
+}
+
+cmd_new() {
+  local name="" id="" sid="" api="" apienv="" tmp ipid state host port ct files reply
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --json) JSON=1 ;;
+      --vault) VAULT=$2; shift ;;
+      --services) SERVICES=$2; shift ;;
+      --size) export REX_SANDBOX_SIZE=$2; shift ;;
+      --idle) IDLE_MINUTES=$2; shift ;;
+      --image) export REX_SANDBOX_IMAGE=$2; shift ;;
+      --custom) CUSTOM=$2; shift ;;
+      -*) die "unknown option $1" ;;
+      *) name=$1 ;;
+    esac
+    shift
+  done
+  [ -n "$name" ] || name="sb-$(openssl rand -hex 2)"
+  valid_name "$name" || die "a name is lowercase letters, digits and dashes, 31 characters at most"
+  [ -e "$(session_file "$name")" ] && die "a sandbox session named $name already exists"
+  [ -z "$CUSTOM" ] || [ -f "$CUSTOM" ] || die "no custom setup file at $CUSTOM"
+  need jq openssl ssh nc base64
+  command -v "$ONECLI" >/dev/null 2>&1 || die "the onecli command is missing. See https://onecli.sh"
+  provider_check >&2 || exit 1
+  ensure_key
+  mkdir "$STATE/sessions/$name.lock" 2>/dev/null || die "a sandbox session named $name is being made right now"
+
+  N_NAME=$name
+  N_T0=$(now_ms)
+  tmp=$(mktemp -d "${TMPDIR:-/tmp}/rex-sandbox.XXXXXX")
+  N_TMP=$tmp
+  trap undo_new EXIT
+  trap 'exit 130' INT TERM HUP
+
+  printf 'IDLE_AFTER=%s\nCLOSE_AFTER=%s\nEVERY=20\nTTL=%s\n' \
+    $((IDLE_MINUTES * 60)) $((CLOSE_MINUTES * 60)) "${REX_SANDBOX_TTL:-1800}" >"$tmp/watch.env"
+
+  # 1. The OneCLI session starts beside the sandbox, so it costs no time of its own.
+  (
+    if [ -n "$VAULT" ]; then set -- --vault "$VAULT"; else set --; fi
+    "$ONECLI" sessions create "$@" --services "$SERVICES" --no-expiry --name "rex-sandbox-$name" \
+      --provider "$PROVIDER" --kind "$KIND" >"$tmp/session.json" 2>"$tmp/onecli.err"
+  ) &
+  N_SPID=$!
+
+  # 2. The sandbox. The create call carries your SSH key, the watcher and the setup script.
+  files=(".ssh/authorized_keys=$STATE/id_ed25519.pub"
+    ".config/rex-sandbox/rex-sandbox-watch=$ROOT/sandbox/rex-sandbox-watch"
+    ".config/rex-sandbox/watch.env=$tmp/watch.env"
+    ".config/systemd/user/rex.service.d/10-rex-sandbox-claim.conf=$ROOT/sandbox/rex-claim.conf")
+  [ -n "$CUSTOM" ] && files+=(".config/rex-sandbox/custom.sh=$CUSTOM")
+  id=$(provider_create "$name" "$ROOT/sandbox/setup.sh" "$tmp/created.id" "${files[@]}")
+  N_ID=$id
+  [ -n "$id" ] || die "the sandbox did not start: $(head -c 300 "$tmp/created.id.err" 2>/dev/null | tr '\n' ' ')"
+  step "sandbox $id is ready"
+
+  # 3. Its address, beside its host key and its one-time key.
+  (provider_info "$id" >"$tmp/info") &
+  ipid=$!
+  provider_run "$id" 60 'C=$HOME/.config/rex-sandbox
+until [ -s $C/box.pub ] || [ -f $C/setup-failed ]; do sleep 0.03; done
+[ -s $C/box.pub ] || { tail -5 /tmp/rex-sandbox-setup.log; exit 3; }
+cut -d" " -f1,2 /etc/ssh/ssh_host_ed25519_key.pub
+cat $C/box.pub' >"$tmp/keys" || die "the sandbox setup failed: $(tail -3 "$tmp/keys" | tr '\n' ' ')"
+  wait "$ipid"
+  read -r state host port <"$tmp/info"
+  [ "$state" = awake ] && [ "$host" != - ] || die "the sandbox has no address (state: $state)"
+  echo "rex-sandbox-$id $(head -1 "$tmp/keys")" >"$STATE/known_hosts.d/$name"
+  tail -n +2 "$tmp/keys" >"$tmp/box.pub"
+  write_ssh_entry "$name" "$id"
+  write_session "$name" "$id" "" "$host" "$port"
+  step "address and keys known"
+
+  # 4. The token goes in encrypted with the sandbox's one-time key, so the provider carries only ciphertext.
+  wait "$N_SPID" || die "OneCLI did not start a session: $(head -c 300 "$tmp/onecli.err" | tr '\n' ' ')"
+  sid=$(jq -r '.id // empty' "$tmp/session.json" 2>/dev/null)
+  N_SID=$sid
+  api=$(jq -r '.api // empty' "$tmp/session.json" 2>/dev/null)
+  [ -n "$sid" ] || die "OneCLI did not start a session: $(head -c 300 "$tmp/onecli.err" | tr '\n' ' ')"
+  # The API address is written into a script that runs in the sandbox, so it must look like an address.
+  if [ -n "$api" ]; then
+    printf '%s' "$api" | grep -Eq '^https?://[A-Za-z0-9._:/-]+$' || die "OneCLI answered an API address I do not trust: $api"
+    apienv="ONECLI_API_HOST=$api"
+  fi
+  ct=$(jq -j '.token // empty' "$tmp/session.json" |
+    openssl pkeyutl -encrypt -pubin -inkey "$tmp/box.pub" -pkeyopt rsa_padding_mode:oaep 2>/dev/null |
+    base64 | tr -d '\n')
+  rm -f "$tmp/session.json"
+  [ -n "$ct" ] || die "could not encrypt the session token for the sandbox"
+  write_session "$name" "$id" "$sid" "$host" "$port"
+  reply=$(provider_run "$id" 90 "export PATH=\$HOME/.local/bin:\$PATH; C=\$HOME/.config/rex-sandbox
+until { [ -f \$C/rex-ready ] && [ -f \$C/onecli-ready ]; } || [ -f \$C/setup-failed ]; do sleep 0.03; done
+[ -f \$C/setup-failed ] && { echo 'setup failed'; tail -5 /tmp/rex-sandbox-setup.log; exit 3; }
+echo $ct | base64 -d | openssl pkeyutl -decrypt -inkey \$C/box.pem -pkeyopt rsa_padding_mode:oaep |
+  env $apienv onecli connect --token - >/dev/null 2>&1
+rc=\$?; rm -f \$C/box.pem \$C/box.pub
+[ \$rc = 0 ] || { echo 'the vault refused the session'; exit 4; }
+rex new $name >/dev/null 2>&1 || { echo 'Rex could not open a session'; exit 5; }
+echo ok") || die "the sandbox could not be connected: $(printf '%s' "$reply" | tail -3 | tr '\n' ' ')"
+  step "vault connected and Rex session made"
+
+  # 5. Tell Rex on this computer where the sandbox is.
+  if use_rex; then
+    "$REX" hosts add "$name" "ssh://$name.rex-sandbox" >/dev/null 2>&1 && N_HOSTED=1 ||
+      say "could not add the host to Rex. Add it yourself: rex hosts add $name ssh://$name.rex-sandbox"
+  fi
+  N_OK=1
+  if [ -n "$JSON" ]; then
+    jq -n --arg name "$name" --arg id "$id" --arg host "$name.rex-sandbox" --argjson ms "$(($(now_ms) - N_T0))" \
+      '{name: $name, id: $id, host: $host, ms: $ms}'
+  else
+    echo "$name is ready ($id). In Rex, open the host $name. From a shell: ssh $name.rex-sandbox"
+  fi
+}
+
+# ------------------------------------------------------------------------------------------- list and wake
+
+cmd_list() {
+  local states f name id st
+  [ "${1:-}" = --json ] && JSON=1
+  states=$(provider_states)
+  for f in "$STATE"/sessions/*.json; do
+    [ -f "$f" ] || continue
+    name=$(jq -r .name "$f")
+    id=$(jq -r .id "$f")
+    st=$(printf '%s\n' "$states" | awk -v i="$id" '$1==i{print $2}')
+    jq -c --arg st "${st:-gone}" '{name, id, state: $st, host: (.name + ".rex-sandbox"), created}' "$f"
+  done | if [ -n "$JSON" ]; then jq -s -c .; else
+    jq -r '"\(.name)\t\(.state)\t\(.id)\t\(.created)"' | awk -F'\t' 'BEGIN{printf "%-24s %-8s %-14s %s\n","NAME","STATE","SANDBOX","CREATED"} {printf "%-24s %-8s %-14s %s\n",$1,$2,$3,$4}'
+  fi
+}
+
+cmd_wake() {
+  local name="" t0 id state host port was i
+  for a in "$@"; do case "$a" in --json) JSON=1 ;; *) name=$a ;; esac; done
+  [ -n "$name" ] || die "usage: rex-sandbox wake <name>"
+  have_session "$name"
+  provider_check >&2 || exit 1
+  t0=$(now_ms)
+  id=$(field "$name" id)
+  read -r state host port <<EOF
+$(provider_info "$id")
+EOF
+  was=$state
+  [ "$state" = gone ] && die "the sandbox of $name no longer exists. Remove it with: rex-sandbox delete $name --yes"
+  if [ "$state" != awake ]; then
+    provider_wake "$id" || die "could not wake $name"
+    # shellcheck disable=SC2034
+    for i in $(seq 1 60); do
+      read -r state host port <<EOF
+$(provider_info "$id")
+EOF
+      [ "$state" = awake ] && [ "$host" != - ] && break
+      sleep 2
+    done
+    [ "$state" = awake ] || die "$name is still waking. Try again in a moment"
+  fi
+  # After a long sleep the sandbox is on another machine, with another address and another host key.
+  if [ "$was" != awake ] || [ "$host:$port" != "$(field "$name" host):$(field "$name" port)" ] ||
+    [ ! -s "$STATE/known_hosts.d/$name" ]; then
+    learn_host_key "$name" "$id" || die "could not read the host key of $name"
+  fi
+  write_ssh_entry "$name" "$id"
+  write_session "$name" "$id" "$(field "$name" onecli_session)" "$host" "$port"
+  if [ -n "$JSON" ]; then
+    jq -n --arg name "$name" --arg id "$id" --arg was "$was" --arg host "$name.rex-sandbox" \
+      --argjson ms "$(($(now_ms) - t0))" '{name: $name, id: $id, was: $was, state: "awake", host: $host, ms: $ms}'
+  else
+    echo "$name is awake (was $was)"
+  fi
+}
+
+# ------------------------------------------------------------------------------------------ sleep, delete
+
+cmd_sleep() {
+  local name=${1:-}
+  [ -n "$name" ] || die "usage: rex-sandbox sleep <name>"
+  have_session "$name"
+  provider_stop "$(field "$name" id)" || die "could not stop $name"
+  # Forget how fresh the address is, so the next connection asks the provider and hears "asleep".
+  write_session "$name" "$(field "$name" id)" "$(field "$name" onecli_session)" "$(field "$name" host)" "$(field "$name" port)" 0
+  echo "$name is stopping. Wake it with: rex-sandbox wake $name"
+}
+
+cmd_delete() {
+  local name="" yes="" id sid answer
+  for a in "$@"; do case "$a" in --yes | -y) yes=1 ;; *) name=$a ;; esac; done
+  [ -n "$name" ] || die "usage: rex-sandbox delete <name> [--yes]"
+  have_session "$name"
+  if [ -z "$yes" ]; then
+    [ -t 0 ] || die "deleting $name removes its sandbox and files for good. Say --yes to do it"
+    printf 'Delete %s, its sandbox and every file in it? [y/N] ' "$name" >&2
+    read -r answer
+    case "$answer" in y | Y | yes) ;; *) die "nothing deleted" ;; esac
+  fi
+  id=$(field "$name" id)
+  sid=$(field "$name" onecli_session)
+  # Vault access goes first. --yes because nobody is there to answer OneCLI's own question.
+  [ -n "$sid" ] && "$ONECLI" sessions end "$sid" --yes >/dev/null 2>&1
+  provider_delete "$id" || say "the sandbox $id was already gone, or could not be deleted. Check your provider"
+  use_rex && "$REX" hosts remove "$name" >/dev/null 2>&1
+  rm -f "$(session_file "$name")" "$STATE/ssh.d/$name.conf" "$STATE/known_hosts.d/$name"
+  echo "$name is deleted"
+}
+
+# ------------------------------------------------------------------------------------------------ connect
+
+# ssh runs this for every connection (ProxyCommand). It carries the bytes to the sandbox and nothing more.
+# It never wakes a sandbox: Rex retries a lost connection by itself, which would wake one that just went idle.
+cmd_connect() {
+  local name=${1:-} id host port at state h p
+  [ -f "$(session_file "$name")" ] || { say "no sandbox session named $name"; exit 1; }
+  id=$(field "$name" id)
+  host=$(field "$name" host)
+  port=$(field "$name" port)
+  at=$(field "$name" at)
+  # An address learned in the last minute is used as it is. Otherwise ask where the sandbox is now.
+  if [ $(($(date +%s) - ${at:-0})) -gt 60 ]; then
+    read -r state h p <<EOF
+$(provider_info "$id")
+EOF
+    case "$state" in
+      awake)
+        if [ "$h:$p" != "$host:$port" ]; then
+          learn_host_key "$name" "$id" || { say "could not read the new host key of $name"; exit 1; }
+          host=$h
+          port=$p
+        fi
+        write_session "$name" "$id" "$(field "$name" onecli_session)" "$host" "$port"
+        ;;
+      asleep) say "$name is asleep. Wake it first: rex-sandbox wake $name"; exit 1 ;;
+      gone) say "the sandbox of $name no longer exists"; exit 1 ;;
+      *) say "$name is not ready yet"; exit 1 ;;
+    esac
+  fi
+  exec nc "$host" "$port"
+}
+
+# ------------------------------------------------------------------------------------------------- doctor
+
+cmd_doctor() {
+  local bad=0 c msg
+  line() { printf '%-9s %s\n' "$1" "$2"; }
+  for c in jq openssl ssh nc base64 perl; do
+    if command -v "$c" >/dev/null 2>&1; then line ok "$c"; else line MISSING "$c"; bad=1; fi
+  done
+  if msg=$(provider_check); then line ok "$PROVIDER, signed in"; else line PROBLEM "$msg"; bad=1; fi
+  if command -v "$ONECLI" >/dev/null 2>&1; then
+    if "$ONECLI" whoami >/dev/null 2>&1; then line ok "onecli, signed in ($("$ONECLI" version 2>/dev/null | head -1))"; else
+      line PROBLEM "onecli is not signed in. Run: onecli login"
+      bad=1
+    fi
+  else
+    line MISSING "onecli. See https://onecli.sh"
+    bad=1
+  fi
+  if [ "$REX" = none ]; then line off "Rex (REX_SANDBOX_REX=none)"; elif command -v "$REX" >/dev/null 2>&1; then
+    line ok "rex ($("$REX" version 2>/dev/null | head -1))"
+  else
+    line MISSING "rex. Sandboxes still work over plain ssh"
+  fi
+  if grep -qs "rex-sandbox/ssh.d" "$HOME/.ssh/config"; then line ok "your ssh config includes the sandbox entries"; else
+    line PROBLEM "$HOME/.ssh/config has no line: Include $STATE/ssh.d/*.conf"
+    bad=1
+  fi
+  [ -n "$CUSTOM" ] && line ok "custom setup: $CUSTOM"
+  line info "sessions: $(find "$STATE/sessions" -name '*.json' 2>/dev/null | wc -l | tr -d ' '), settings in $STATE"
+  return $bad
+}
+
+# --------------------------------------------------------------------------------------------------- main
+
+cmd=${1:-help}
+[ $# -gt 0 ] && shift
+case "$cmd" in
+  new) cmd_new "$@" ;;
+  list | ls) cmd_list "$@" ;;
+  wake | open) cmd_wake "$@" ;;
+  sleep | stop) cmd_sleep "$@" ;;
+  delete | rm) cmd_delete "$@" ;;
+  connect) cmd_connect "$@" ;;
+  doctor) cmd_doctor "$@" ;;
+  help | -h | --help) sed -n '2,13p' "$SELF" | sed 's/^# \{0,1\}//' ;;
+  *) die "unknown command $cmd. Try: rex-sandbox help" ;;
+esac
