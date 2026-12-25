@@ -9,9 +9,9 @@ sleep. Come back and it wakes up where you left it.
 
 | | |
 |---|---|
-| A new session | 6 to 9 seconds, measured |
+| A new session | 4 to 9 seconds, measured over eight runs. Most took 6 to 8 |
 | Waking a sleeping session | about 4 seconds |
-| A sleeping session costs | nothing for compute. Its disk is kept |
+| A sleeping session costs | no machine time at Boat. Its disk is kept |
 | Keys inside the sandbox | none of yours. One OneCLI session token, for this sandbox only |
 
 Sandboxes come from [Boat](https://boat.dev) today. The provider is one small file, so another service can
@@ -69,7 +69,7 @@ rex-sandbox doctor               # check the setup, and list leftovers
 Inside a session nothing is special. The vault is already connected:
 
 ```sh
-curl https://api.github.com/user     # answered with your vault's GitHub key, which the sandbox never sees
+curl https://api.github.com/user     # answered with the GitHub key in your vault, which the sandbox never sees
 onecli status                        # the session this sandbox holds
 ```
 
@@ -100,7 +100,7 @@ require("rex_sandbox").setup{
   vault = "work",              -- the OneCLI vault. Default: your default vault
   services = "github,linear",  -- which of its services a session may use. Default: all
   idle_minutes = 30,           -- sleep after this long with nothing happening. Default: 15
-  size = "medium",             -- the sandbox size. Default: small
+  size = "default",            -- the sandbox size at Boat: small, default or large. Default: small
   keys = { new = "cmd+shift+n", sessions = "cmd+shift+b" },
 }
 ```
@@ -188,10 +188,13 @@ sequenceDiagram
 - **Boat keeps a stopped sandbox for 14 days.** Wake a session within that time or save what matters.
 - **Do not power the sandbox off from inside** (`sudo poweroff`). Boat does not notice and keeps it listed as
   running. Use `rex-sandbox sleep`.
-- **Where sandboxes run is Boat's choice.** `boat new` has no region setting. In our test the sandboxes were
-  in Tokyo and the computer in Israel, a third of a second away for every round trip: opening an ssh
-  connection took 4.3 seconds, against 0.3 seconds from a machine near the sandbox. Typing feels that
-  distance too.
+- **A stop takes about 10 seconds at Boat, and connecting to the sandbox meanwhile slows it down.** With
+  something knocking on a stopping sandbox's ssh port every few seconds, the stop took 2 to 5 minutes in our
+  tests. That is why rex-sandbox never lets a connection through to a sandbox Boat does not call awake.
+- **Where sandboxes run is Boat's choice.** `boat new` has no region setting. In our tests sandboxes landed
+  in France and in Tokyo. From a computer in Israel the ones in Tokyo were a third of a second away for
+  every round trip: opening an ssh connection took 4.3 seconds, against 0.3 to 1.8 seconds from a machine in
+  Boat's own data centres. Typing feels that distance too.
 - **`boat` inside a session.** A session's shell sends its web traffic through the vault, and the `boat`
   command does not accept that. Inside a session, run it as `env -u HTTPS_PROXY -u https_proxy boat …`.
   The sign-in it uses there reaches only that one sandbox.
