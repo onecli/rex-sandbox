@@ -9,7 +9,7 @@ sleep. Come back and it wakes up where you left it.
 
 | | |
 |---|---|
-| A new session | 4 to 9 seconds, measured over eight runs. Most took 6 to 8 |
+| A new session | 4 to 9 seconds, measured over fifteen runs. Most took 7 to 8 |
 | Waking a sleeping session | about 4 seconds |
 | A sleeping session costs | no machine time at Boat. Its disk is kept |
 | Keys inside the sandbox | none of yours. One OneCLI session token, for this sandbox only |
@@ -57,7 +57,7 @@ Or from a shell:
 ```sh
 rex-sandbox new api-fix          # make a session
 rex-sandbox list                 # your sessions: awake, asleep, busy or gone
-rex-sandbox wake api-fix         # wake it. Also repairs a session that stopped connecting
+rex-sandbox wake api-fix         # wake it. Also mends a session that stopped connecting or lost its vault
 rex-sandbox sleep api-fix        # stop it now. Its disk is kept
 rex-sandbox delete api-fix       # end its vault access and delete the sandbox for good
 ssh api-fix.rex-sandbox          # plain ssh works too
@@ -87,6 +87,11 @@ A small watcher runs inside each sandbox. It looks every 20 seconds.
 A connection never wakes a sandbox by accident: ssh to a sleeping session is refused in a third of a second
 with `api-fix is asleep`. Only `wake` and the palette's **Open** wake it.
 
+`wake` also mends the vault access. A vault session can end from the OneCLI side: you end it in your
+account, or the key that started it is revoked or runs out. The session's shells then lose the web
+altogether, because their traffic goes through the vault. `rex-sandbox wake api-fix` (or **Open**) notices
+and gives the sandbox a new vault session, in about 3 seconds.
+
 If the watcher itself dies, Boat stops the sandbox 30 minutes later. While you work the watcher keeps
 pushing that timer forward.
 
@@ -94,6 +99,9 @@ pushing that timer forward.
 
 Set them in the plugin, as flags, as `REX_SANDBOX_*` variables, or as `KEY=value` lines in
 `~/.config/rex-sandbox/config`. A flag wins over a variable, a variable over the file.
+
+When your OneCLI account has more than one vault, set `vault` (a vault's name, slug or id). Without it `new`
+stops after 2 seconds and lists your vaults.
 
 ```lua
 require("rex_sandbox").setup{
@@ -214,16 +222,20 @@ sequenceDiagram
 
 ## What was tested
 
-Run live on 25 December 2026, against Boat and OneCLI, with Rex 1.0.1 and OneCLI 3.27:
+Run live on 25 December 2026, against Boat and OneCLI, with Rex 1.0.1 and OneCLI 3.27. The OneCLI side was
+run twice: on a new account, and on a new vault of an account in production.
 
 - `new`, `list`, `wake`, `sleep`, `delete`, `doctor`, the installer (twice in a row) and plain ssh.
-- A call from inside a sandbox: 401 direct, 200 through the vault.
+- A call from inside a sandbox: 401 direct, 200 through the vault, with the vault's key added on the way.
+  A host that is not in the vault: 200 through the vault.
 - Going idle and stopping, waking with the session intact, a busy terminal and a busy CPU keeping it awake.
 - Closing the Rex session: the vault session ended, and a wake brought a new one.
+- A vault session ended from the OneCLI account, and one disconnected by hand inside: a wake brought a new
+  one, and a wake of a healthy session did not.
 - The watcher stopped by hand: Boat's own timer stopped the sandbox.
-- A `new` that fails (a wrong vault, a sandbox with no Boat sign-in), a `new` stopped by Rex's own time
-  limit at six different moments, and a `new` killed outright at three: each removed its sandbox and its
-  vault session, and nothing was left behind.
+- A `new` that fails (no vault named in an account with two, a wrong vault, a wrong service, a sandbox with
+  no Boat sign-in), a `new` stopped by Rex's own time limit at seven different moments, and a `new` killed
+  outright at three: each removed its sandbox and its vault session, and nothing was left behind.
 - A changed host key: ssh refused, `wake` repaired it. A wrong recorded address: the next ssh corrected it.
 - A sandbox deleted behind the tool's back: `list` says gone, `delete` cleans up.
 - A session from a saved image, and a custom setup script.

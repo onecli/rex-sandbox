@@ -106,9 +106,11 @@ write_session() { # name id onecli_session host port [at]. "at" is when the addr
 # Read the sandbox's SSH host key through the provider and remember it under the session's own alias.
 # With a <dir> it is the visit of a wake, and does two things more. It tells the watcher that somebody
 # wants this sandbox now, so the idle clock starts again (a short sleep would otherwise go unnoticed inside).
-# And it asks whether the sandbox closed its vault session (its Rex session was closed and the watcher ended
-# it). Then the sandbox makes a new one-time key, whose public half lands in <dir>/box.pub. The file is
-# empty when the vault session is still open.
+# And it asks whether the sandbox's vault session is over: the sandbox closed it itself (its Rex session was
+# closed and the watcher ended it), or OneCLI says so (a person ended it in their account, or the key that
+# started it was revoked or ran out). Then the sandbox makes a new one-time key, whose public half lands in
+# <dir>/box.pub. The file is empty when the vault session is still good. An answer that is neither (OneCLI
+# cannot be reached) counts as good: a wake must not fail because of it.
 learn_host_key() {
   local name=$1 id=$2 dir=${3:-} out key
   out=$(provider_run "$id" 30 'C=$HOME/.config/rex-sandbox
@@ -116,7 +118,11 @@ cut -d" " -f1,2 /etc/ssh/ssh_host_ed25519_key.pub
 if [ -n "'"${dir:+yes}"'" ]; then
   mkdir -p $HOME/.local/state/rex-sandbox
   echo $(($(date +%s) + 90)) >$HOME/.local/state/rex-sandbox/keep-awake
-  if [ -f $C/vault-closed ]; then
+  over=""
+  [ -f $C/vault-closed ] && over=1
+  [ -n "$over" ] || bash -lc "onecli status --json" 2>&1 | grep "^{" | tail -1 |
+    jq -e "(.code == \"AUTH_REQUIRED\") or (.connected == false)" >/dev/null 2>&1 && over=1
+  if [ -n "$over" ]; then
     (umask 077; openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out $C/box.pem 2>/dev/null)
     openssl pkey -in $C/box.pem -pubout 2>/dev/null
   fi
@@ -395,8 +401,8 @@ EOF
   # shellcheck disable=SC2064
   trap "rm -rf '$tmp'" EXIT
   learn_host_key "$name" "$id" "$tmp" || die "could not read the host key of $name"
-  # One Rex session, one vault session: the old one ended when its Rex session was closed, so this sandbox
-  # gets a new one.
+  # One Rex session, one vault session. When the old one is over (this sandbox closed it with its Rex
+  # session, or it was ended in the OneCLI account), the sandbox gets a new one.
   if [ -s "$tmp/box.pub" ]; then
     command -v "$ONECLI" >/dev/null 2>&1 || die "the onecli command is missing. See https://onecli.sh"
     [ -n "$sid" ] && "$ONECLI" sessions end "$sid" --yes >/dev/null 2>&1 &

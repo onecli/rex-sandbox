@@ -132,10 +132,10 @@ function M.setup(opts)
     return res
   end
 
-  local function open(name, state)
-    if state ~= "awake" then
-      run({ "wake", name, "--json" }, 28, "The sandbox may still be waking. Open it again in a moment.")
-    end
+  -- Opening always goes through wake, also for a session that is awake: wake is what notices a vault session
+  -- that ended in the OneCLI account or an address that changed, and mends it. It costs about a second.
+  local function open(name)
+    run({ "wake", name, "--json" }, 28, "The sandbox may still be waking. Open it again in a moment.")
     connect(name)
   end
 
@@ -203,7 +203,7 @@ function M.setup(opts)
       if not action then return end
 
       if action == "open" then
-        open(choice, s.state)
+        open(choice)
       elseif action == "sleep" then
         disconnect(choice)
         run({ "sleep", choice }, 28)
