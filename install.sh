@@ -28,7 +28,9 @@ if [ "${1:-}" = "--uninstall" ]; then
   rm -rf "${SHARE:?}"
   for f in "$REXDIR/init.lua" "$HOME/.ssh/config"; do
     [ -f "$f" ] || continue
-    grep -v -F -e "$REQUIRE" -e "$INCLUDE" "$f" >"$f.rex-sandbox.tmp" || true
+    grep -q -F -e "$REQUIRE" -e "$INCLUDE" "$f" || continue
+    # The file without our line, and without the empty lines that line left at the top.
+    grep -v -F -e "$REQUIRE" -e "$INCLUDE" "$f" | awk 'NF { seen = 1 } seen' >"$f.rex-sandbox.tmp" || true
     cat "$f.rex-sandbox.tmp" >"$f"
     rm -f "$f.rex-sandbox.tmp"
   done
