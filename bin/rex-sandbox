@@ -188,7 +188,7 @@ undo_new() {
     [ -n "$N_SID" ] && "$ONECLI" sessions end "$N_SID" --yes >/dev/null 2>&1 && say "OneCLI session ended"
     [ -n "$N_HOSTED" ] && "$REX" hosts remove "$N_NAME" >/dev/null 2>&1
     [ -n "$N_ID" ] || N_ID=$(cat "$N_TMP/created.id" 2>/dev/null)
-    [ -n "$N_ID" ] && provider_delete "$N_ID" && say "sandbox $N_ID deleted"
+    [ -n "$N_ID" ] && provider_delete "$N_ID" >/dev/null && say "sandbox $N_ID deleted"
     rm -f "$(session_file "$N_NAME")" "$STATE/ssh.d/$N_NAME.conf" "$STATE/known_hosts.d/$N_NAME"
   fi
   [ -n "$N_TMP" ] && rm -rf "$N_TMP"
@@ -300,7 +300,7 @@ cmd_list() {
 }
 
 cmd_wake() {
-  local name="" t0 id sid state host port was i tmp renewed=false
+  local name="" t0 id sid state host port was i tmp why renewed=false
   for a in "$@"; do case "$a" in --json) JSON=1 ;; *) name=$a ;; esac; done
   [ -n "$name" ] || die "usage: rex-sandbox wake <name>"
   have_session "$name"
@@ -314,7 +314,7 @@ EOF
   was=$state
   [ "$state" = gone ] && die "the sandbox of $name no longer exists. Remove it with: rex-sandbox delete $name --yes"
   if [ "$state" != awake ]; then
-    provider_wake "$id" || die "could not wake $name"
+    why=$(provider_wake "$id") || die "could not wake $name: ${why:-the provider refused}"
     # shellcheck disable=SC2034
     for i in $(seq 1 60); do
       read -r state host port <<EOF
@@ -325,29 +325,28 @@ EOF
     done
     [ "$state" = awake ] || die "$name is still waking. Try again in a moment"
   fi
-  # After a long sleep the sandbox is on another machine, with another address and another host key.
-  if [ "$was" != awake ] || [ "$host:$port" != "$(field "$name" host):$(field "$name" port)" ] ||
-    [ ! -s "$STATE/known_hosts.d/$name" ]; then
-    tmp=$(mktemp -d "${TMPDIR:-/tmp}/rex-sandbox.XXXXXX")
-    # shellcheck disable=SC2064
-    trap "rm -rf '$tmp'" EXIT
-    learn_host_key "$name" "$id" "$tmp" || die "could not read the host key of $name"
-    # One Rex session, one vault session: the old one ended when its Rex session was closed, so this
-    # sandbox gets a new one.
-    if [ -s "$tmp/box.pub" ]; then
-      command -v "$ONECLI" >/dev/null 2>&1 || die "the onecli command is missing. See https://onecli.sh"
-      [ -n "$sid" ] && "$ONECLI" sessions end "$sid" --yes >/dev/null 2>&1 &
-      start_vault_session "$name" "$tmp"
-      if ! hand_over "$name" "$id" "$tmp"; then
-        [ -n "$HAND_SID" ] && "$ONECLI" sessions end "$HAND_SID" --yes >/dev/null 2>&1
-        die "$name is awake but has no vault access: $HAND_WHY"
-      fi
-      sid=$HAND_SID
-      renewed=true
+  # One visit to the sandbox, every time, so that wake repairs a session whatever happened to it. After a
+  # long sleep the sandbox is on another machine, with another address and another host key.
+  tmp=$(mktemp -d "${TMPDIR:-/tmp}/rex-sandbox.XXXXXX")
+  # shellcheck disable=SC2064
+  trap "rm -rf '$tmp'" EXIT
+  learn_host_key "$name" "$id" "$tmp" || die "could not read the host key of $name"
+  # One Rex session, one vault session: the old one ended when its Rex session was closed, so this sandbox
+  # gets a new one.
+  if [ -s "$tmp/box.pub" ]; then
+    command -v "$ONECLI" >/dev/null 2>&1 || die "the onecli command is missing. See https://onecli.sh"
+    [ -n "$sid" ] && "$ONECLI" sessions end "$sid" --yes >/dev/null 2>&1 &
+    start_vault_session "$name" "$tmp"
+    if ! hand_over "$name" "$id" "$tmp"; then
+      [ -n "$HAND_SID" ] && "$ONECLI" sessions end "$HAND_SID" --yes >/dev/null 2>&1
+      die "$name is awake but has no vault access: $HAND_WHY"
     fi
+    sid=$HAND_SID
+    renewed=true
   fi
   write_ssh_entry "$name" "$id"
   write_session "$name" "$id" "$sid" "$host" "$port"
+  rm -f "$STATE/sessions/$name.refused"
   if [ -n "$JSON" ]; then
     jq -n --arg name "$name" --arg id "$id" --arg was "$was" --arg host "$name.rex-sandbox" \
       --argjson renewed "$renewed" --argjson ms "$(($(now_ms) - t0))" \
@@ -360,17 +359,17 @@ EOF
 # ------------------------------------------------------------------------------------------ sleep, delete
 
 cmd_sleep() {
-  local name=${1:-}
+  local name=${1:-} why
   [ -n "$name" ] || die "usage: rex-sandbox sleep <name>"
   have_session "$name"
-  provider_stop "$(field "$name" id)" || die "could not stop $name"
+  why=$(provider_stop "$(field "$name" id)") || die "could not stop $name: ${why:-the provider refused}"
   # Forget how fresh the address is, so the next connection asks the provider and hears "asleep".
   write_session "$name" "$(field "$name" id)" "$(field "$name" onecli_session)" "$(field "$name" host)" "$(field "$name" port)" 0
   echo "$name is stopping. Wake it with: rex-sandbox wake $name"
 }
 
 cmd_delete() {
-  local name="" yes="" id sid answer
+  local name="" yes="" id sid answer why
   for a in "$@"; do case "$a" in --yes | -y) yes=1 ;; *) name=$a ;; esac; done
   [ -n "$name" ] || die "usage: rex-sandbox delete <name> [--yes]"
   have_session "$name"
@@ -384,9 +383,9 @@ cmd_delete() {
   sid=$(field "$name" onecli_session)
   # Vault access goes first. --yes because nobody is there to answer OneCLI's own question.
   [ -n "$sid" ] && "$ONECLI" sessions end "$sid" --yes >/dev/null 2>&1
-  provider_delete "$id" || say "the sandbox $id was already gone, or could not be deleted. Check your provider"
+  why=$(provider_delete "$id") || say "the sandbox $id could not be deleted (${why:-the provider refused}). Check your provider"
   use_rex && "$REX" hosts remove "$name" >/dev/null 2>&1
-  rm -f "$(session_file "$name")" "$STATE/ssh.d/$name.conf" "$STATE/known_hosts.d/$name"
+  rm -f "$(session_file "$name")" "$STATE/sessions/$name.refused" "$STATE/ssh.d/$name.conf" "$STATE/known_hosts.d/$name"
   echo "$name is deleted"
 }
 
@@ -394,15 +393,24 @@ cmd_delete() {
 
 # ssh runs this for every connection (ProxyCommand). It carries the bytes to the sandbox and nothing more.
 # It never wakes a sandbox: Rex retries a lost connection by itself, which would wake one that just went idle.
+# A refusal is remembered for 15 seconds, so a client that keeps retrying asks the provider four times a
+# minute at most.
 cmd_connect() {
-  local name=${1:-} id host port at state h p
+  local name=${1:-} id host port at state h p now no why
   [ -f "$(session_file "$name")" ] || { say "no sandbox session named $name"; exit 1; }
   id=$(field "$name" id)
   host=$(field "$name" host)
   port=$(field "$name" port)
   at=$(field "$name" at)
+  now=$(date +%s)
+  no=$STATE/sessions/$name.refused
   # An address learned in the last minute is used as it is. Otherwise ask where the sandbox is now.
-  if [ $(($(date +%s) - ${at:-0})) -gt 60 ]; then
+  if [ $((now - ${at:-0})) -gt 60 ]; then
+    at=$(head -1 "$no" 2>/dev/null | tr -cd 0-9)
+    if [ $((now - ${at:-0})) -le 15 ]; then
+      say "$(tail -1 "$no")"
+      exit 1
+    fi
     read -r state h p <<EOF
 $(provider_info "$id")
 EOF
@@ -414,11 +422,17 @@ EOF
           port=$p
         fi
         write_session "$name" "$id" "$(field "$name" onecli_session)" "$host" "$port"
+        rm -f "$no"
         ;;
-      asleep) say "$name is asleep. Wake it first: rex-sandbox wake $name"; exit 1 ;;
-      gone) say "the sandbox of $name no longer exists"; exit 1 ;;
-      *) say "$name is not ready yet"; exit 1 ;;
+      asleep) why="$name is asleep. Wake it first: rex-sandbox wake $name" ;;
+      gone) why="the sandbox of $name no longer exists" ;;
+      *) why="$name is not ready yet" ;;
     esac
+    if [ -n "${why:-}" ]; then
+      printf '%s\n%s\n' "$now" "$why" >"$no"
+      say "$why"
+      exit 1
+    fi
   fi
   exec nc "$host" "$port"
 }

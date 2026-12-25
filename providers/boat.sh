@@ -10,8 +10,8 @@
 #                                                     Each <f> is "path-in-sandbox=local-file"
 #   provider_info <id>                                print "<awake|asleep|gone|busy> <host> <port>"
 #   provider_run <id> <seconds> <script>              run a bash script inside, print its output
-#   provider_wake <id>                                0 once the sandbox is starting, waits out a stop in progress
-#   provider_stop <id> / provider_delete <id>
+#   provider_wake <id>                                0 once the sandbox is awake, waits out a stop in progress
+#   provider_stop <id> / provider_delete <id>         these three print the provider's reason when they fail
 #   provider_states                                   print "<id> <awake|asleep|busy>" for every sandbox
 #
 # Nothing secret may go through provider_create or provider_run: Boat can keep what commands print.
@@ -99,19 +99,29 @@ provider_run() {
   [ "$(printf '%s' "$out" | jq -r '.exitCode // 1' 2>/dev/null)" = 0 ]
 }
 
+# Boat's own reason for a refusal, from its JSON answer.
+_boat_why() { printf '%s\n' "$1" | jq -r 'select(type == "object" and .error != null) | .error' 2>/dev/null | head -1; }
+
 # Boat refuses to resume a sandbox that is still stopping, so wait for the stop to finish first.
 provider_wake() {
   local i out
   # shellcheck disable=SC2034
   for i in $(seq 1 20); do
     out=$(boat resume "$1" --json 2>&1) && return 0
-    printf '%s' "$out" | grep -q sandbox_stopping || return 1
+    printf '%s' "$out" | grep -q sandbox_stopping || { _boat_why "$out"; return 1; }
     sleep 1
   done
+  echo "it is still stopping"
   return 1
 }
-provider_stop() { boat stop "$1" --json >/dev/null 2>&1; }
-provider_delete() { boat delete "$1" --yes --json >/dev/null 2>&1; }
+provider_stop() {
+  local out
+  out=$(boat stop "$1" --json 2>&1) || { _boat_why "$out"; return 1; }
+}
+provider_delete() {
+  local out
+  out=$(boat delete "$1" --yes --json 2>&1) || { _boat_why "$out"; return 1; }
+}
 
 provider_states() {
   boat list --all --json 2>/dev/null | jq -r '(.sandboxes // .)[]? | "\(.id) \(.state)"' | while read -r id state; do

@@ -15,6 +15,9 @@ CLOSE_AFTER=${CLOSE_AFTER:-600}
 TTL=${TTL:-1800}
 EVERY=${EVERY:-20}
 CPU_PCT=${CPU_PCT:-5}
+# While busy, the stop timer is pushed forward this often: six times within one timer.
+EXTEND_EVERY=$((TTL / 6))
+[ "$EXTEND_EVERY" -lt "$EVERY" ] && EXTEND_EVERY=$EVERY
 S=$HOME/.local/state/rex-sandbox
 C=$HOME/.config/rex-sandbox
 mkdir -p "$S" "$C"
@@ -23,7 +26,7 @@ log() { echo "$(date -u +%H:%M:%S) $*" >>"$LOG"; }
 
 # Boat. Its sign-in inside a sandbox sees only that sandbox, so the first one listed is this one.
 self_id() { boat list --json 2>/dev/null | jq -r '(.sandboxes // [])[0].id // empty'; }
-self_stop() { boat stop "$ID" --json >>"$LOG" 2>&1; }
+self_stop() { boat stop "$ID" --json >/dev/null 2>&1; }
 self_extend() { boat extend "$ID" --ttl "$TTL" --json >/dev/null 2>&1; }
 
 # CPU used by the Rex server and every program in its terminals, in microseconds. Rex keeps each terminal in its
@@ -98,10 +101,11 @@ while sleep "$EVERY"; do
     [ "$no_session_since" = 0 ] && no_session_since=$now
     if [ $((now - no_session_since)) -ge "$CLOSE_AFTER" ]; then
       log "no Rex session for $((now - no_session_since))s: ending the OneCLI session and stopping"
-      bash -lc 'onecli disconnect --json' >>"$LOG" 2>&1
+      # In a login shell, because that is where OneCLI keeps the session it would end.
+      bash -lc 'onecli disconnect --json' >/dev/null 2>&1 || log "could not end the OneCLI session from here"
       # A note for the next wake: this sandbox has no vault access any more and needs a new session.
       date -u +%Y-%m-%dT%H:%M:%SZ >"$C/vault-closed"
-      self_stop
+      self_stop || log "the stop was refused"
       sleep 120
       continue
     fi
@@ -111,18 +115,18 @@ while sleep "$EVERY"; do
 
   if [ -n "$why" ]; then
     last_busy=$now
-    if [ $((now - last_extend)) -ge 300 ]; then
+    if [ $((now - last_extend)) -ge "$EXTEND_EVERY" ]; then
       if self_extend; then
         last_extend=$now
         log "busy ($why), stop timer pushed"
       else
         log "busy ($why), could NOT push the stop timer"
-        last_extend=$((now - 240))
+        last_extend=$((now - EXTEND_EVERY + EVERY * 3))
       fi
     fi
   elif [ $((now - last_busy)) -ge "$IDLE_AFTER" ]; then
     log "idle for $((now - last_busy))s: stopping"
-    self_stop
+    self_stop || log "the stop was refused"
     sleep 120
   fi
 done
