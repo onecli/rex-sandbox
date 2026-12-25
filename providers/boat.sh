@@ -10,23 +10,51 @@
 #                                                     Each <f> is "path-in-sandbox=local-file"
 #   provider_info <id>                                print "<awake|asleep|gone|busy> <host> <port>"
 #   provider_run <id> <seconds> <script>              run a bash script inside, print its output
-#   provider_wake <id> / provider_stop <id> / provider_delete <id>
+#   provider_wake <id>                                0 once the sandbox is starting, waits out a stop in progress
+#   provider_stop <id> / provider_delete <id>
 #   provider_states                                   print "<id> <awake|asleep|busy>" for every sandbox
 #
 # Nothing secret may go through provider_create or provider_run: Boat can keep what commands print.
+# $STATE (rex-sandbox's own folder) is there for a small note of the provider's own.
+#
+# The files in sandbox/ run inside the sandbox and call Boat too: the watcher stops its own sandbox with
+# `boat stop`. For that a sandbox needs Boat's own sign-in, which Boat limits to that one sandbox: it cannot
+# see or touch your other sandboxes, your environments or your keys.
 
 export BOAT_NO_UPDATE=1
 # The account inside a Boat sandbox.
 # shellcheck disable=SC2034
 PROVIDER_USER=user
+BOAT_ENV_DEFAULT=rex-sandbox
 
 _boat_state() {
   case "$1" in
     ready | idle | running) echo awake ;;
-    stopped | stopping | archived) echo asleep ;;
+    stopped | archived) echo asleep ;;
     "" | null) echo gone ;;
     *) echo busy ;;
   esac
+}
+
+# The Boat environment new sandboxes start from. By default one of rex-sandbox's own, made the first time:
+# it passes Boat's sign-in for the sandbox and nothing else of yours (no GitHub access, no secrets, no agent
+# logins). `boat new --no-env` would not do: it withholds that sign-in too, and the sandbox could never stop
+# itself. Name an environment of yours in REX_SANDBOX_BOAT_ENVIRONMENT to get its repos, variables or logins
+# in every sandbox. It needs `boat env set <name> --boat-credentials true`.
+_boat_environment() {
+  local name=${REX_SANDBOX_BOAT_ENVIRONMENT:-} have out
+  if [ -n "$name" ]; then echo "$name"; return 0; fi
+  name=$BOAT_ENV_DEFAULT
+  if [ -f "$STATE/boat-environment" ]; then echo "$name"; return 0; fi
+  have=$(boat env list --json 2>/dev/null | jq -r --arg n "$name" '.environments[]? | select(.name == $n) | .name')
+  if [ -z "$have" ]; then
+    out=$(boat env new "$name" --json 2>&1) || { echo "could not make the Boat environment $name: $(printf '%s' "$out" | jq -r '.error // empty' 2>/dev/null | head -1)" >&2; return 1; }
+  fi
+  out=$(boat env set "$name" --safe-for-third-parties false --github false --secrets false \
+    --agents-credentials false --boat-credentials true --json 2>&1) ||
+    { echo "could not set up the Boat environment $name: $(printf '%s' "$out" | jq -r '.error // empty' 2>/dev/null | head -1)" >&2; return 1; }
+  date -u +%Y-%m-%dT%H:%M:%SZ >"$STATE/boat-environment"
+  echo "$name"
 }
 
 provider_check() {
@@ -35,23 +63,19 @@ provider_check() {
 }
 
 provider_create() {
-  local name=$1 setup=$2 idfile=$3 f line ev id
+  local name=$1 setup=$2 idfile=$3 f line ev id environment
   shift 3
-  local args=(--type "${REX_SANDBOX_SIZE:-small}" --name "rex-sandbox-$name" --label rex-sandbox=1
-    --ttl "${REX_SANDBOX_TTL:-1800}" --setup-file "$setup" --json)
-  # By default a sandbox gets none of your Boat account's stored secrets: the vault is where secrets live.
-  # Name a Boat environment only when you want its repos and settings in every sandbox.
-  if [ -n "${REX_SANDBOX_BOAT_ENVIRONMENT:-}" ]; then
-    args+=(--environment "$REX_SANDBOX_BOAT_ENVIRONMENT")
-  else
-    args+=(--no-env)
-  fi
+  environment=$(_boat_environment 2>"$idfile.err") || return 0
+  local args=(--environment "$environment" --type "${REX_SANDBOX_SIZE:-small}" --name "rex-sandbox-$name"
+    --label rex-sandbox=1 --ttl "${REX_SANDBOX_TTL:-1800}" --setup-file "$setup" --json)
   for f in "$@"; do args+=(--file "$f"); done
   [ -n "${REX_SANDBOX_IMAGE:-}" ] && args+=(--from "$REX_SANDBOX_IMAGE")
   boat new "${args[@]}" 2>"$idfile.err" | while IFS= read -r line; do
     read -r ev id <<EOF
 $(printf '%s' "$line" | jq -r '"\(.event // "-") \(.id // "")"' 2>/dev/null)
 EOF
+    # Boat says why it refused on standard output, as one more event.
+    [ "$ev" = error ] && printf '%s' "$line" | jq -r '.error // .code // "boat refused"' >>"$idfile.err"
     [ -n "$id" ] && [ ! -s "$idfile" ] && printf '%s' "$id" >"$idfile"
     [ "$ev" = ready ] && echo "$id"
   done
@@ -75,7 +99,17 @@ provider_run() {
   [ "$(printf '%s' "$out" | jq -r '.exitCode // 1' 2>/dev/null)" = 0 ]
 }
 
-provider_wake() { boat resume "$1" --json >/dev/null 2>&1; }
+# Boat refuses to resume a sandbox that is still stopping, so wait for the stop to finish first.
+provider_wake() {
+  local i out
+  # shellcheck disable=SC2034
+  for i in $(seq 1 20); do
+    out=$(boat resume "$1" --json 2>&1) && return 0
+    printf '%s' "$out" | grep -q sandbox_stopping || return 1
+    sleep 1
+  done
+  return 1
+}
 provider_stop() { boat stop "$1" --json >/dev/null 2>&1; }
 provider_delete() { boat delete "$1" --yes --json >/dev/null 2>&1; }
 

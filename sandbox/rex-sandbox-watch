@@ -8,25 +8,34 @@
 #
 # Fail safe: while busy it pushes the provider's own stop timer forward. If this script dies, the provider
 # stops the sandbox by that timer.
+#
+# The three calls to the sandbox provider are the functions self_id, self_stop and self_extend below.
 IDLE_AFTER=${IDLE_AFTER:-900}
 CLOSE_AFTER=${CLOSE_AFTER:-600}
 TTL=${TTL:-1800}
 EVERY=${EVERY:-20}
 CPU_PCT=${CPU_PCT:-5}
 S=$HOME/.local/state/rex-sandbox
-mkdir -p "$S"
+C=$HOME/.config/rex-sandbox
+mkdir -p "$S" "$C"
 LOG=$S/watch.log
 log() { echo "$(date -u +%H:%M:%S) $*" >>"$LOG"; }
+
+# Boat. Its sign-in inside a sandbox sees only that sandbox, so the first one listed is this one.
+self_id() { boat list --json 2>/dev/null | jq -r '(.sandboxes // [])[0].id // empty'; }
+self_stop() { boat stop "$ID" --json >>"$LOG" 2>&1; }
+self_extend() { boat extend "$ID" --ttl "$TTL" --json >/dev/null 2>&1; }
 
 # CPU used by the Rex server and every program in its terminals, in microseconds. Rex keeps each terminal in its
 # own cgroup under rex.service, so this leaves out system daemons, the provider's commands and this script.
 CG=/sys/fs/cgroup/user.slice/user-$(id -u).slice/user@$(id -u).service/app.slice/rex.service/cpu.stat
 cpu_usec() { awk '/^usage_usec/{print $2; f=1} END{if(!f) print 0}' "$CG" 2>/dev/null || echo 0; }
 
-# "self" only works in a Boat shell, so find this sandbox's id once. The in-sandbox key sees only its own sandbox.
-ID=${SANDBOX_ID:-}
-until [ -n "$ID" ] && [ "$ID" != null ]; do
-  ID=$(boat list --json 2>/dev/null | jq -r '(.sandboxes // [])[0].id // empty')
+# This sandbox's id. Asked again at every start, never read from a file: a sandbox made from a saved image
+# has another id than the one the image was saved from.
+ID=""
+until [ -n "$ID" ]; do
+  ID=$(self_id)
   [ -n "$ID" ] || sleep 5
 done
 
@@ -69,6 +78,8 @@ while sleep "$EVERY"; do
     no_session_since=0
     prev_cpu=$(cpu_usec)
     last_tick=$now
+    # Whatever stop timer the sandbox woke with, give it a full one now.
+    if self_extend; then last_extend=$now; else last_extend=0; fi
     continue
   fi
   cpu=$(cpu_usec)
@@ -88,7 +99,9 @@ while sleep "$EVERY"; do
     if [ $((now - no_session_since)) -ge "$CLOSE_AFTER" ]; then
       log "no Rex session for $((now - no_session_since))s: ending the OneCLI session and stopping"
       bash -lc 'onecli disconnect --json' >>"$LOG" 2>&1
-      boat stop "$ID" --json >>"$LOG" 2>&1
+      # A note for the next wake: this sandbox has no vault access any more and needs a new session.
+      date -u +%Y-%m-%dT%H:%M:%SZ >"$C/vault-closed"
+      self_stop
       sleep 120
       continue
     fi
@@ -99,7 +112,7 @@ while sleep "$EVERY"; do
   if [ -n "$why" ]; then
     last_busy=$now
     if [ $((now - last_extend)) -ge 300 ]; then
-      if boat extend "$ID" --ttl "$TTL" --json >/dev/null 2>&1; then
+      if self_extend; then
         last_extend=$now
         log "busy ($why), stop timer pushed"
       else
@@ -109,7 +122,7 @@ while sleep "$EVERY"; do
     fi
   elif [ $((now - last_busy)) -ge "$IDLE_AFTER" ]; then
     log "idle for $((now - last_busy))s: stopping"
-    boat stop "$ID" --json >>"$LOG" 2>&1
+    self_stop
     sleep 120
   fi
 done

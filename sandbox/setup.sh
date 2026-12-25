@@ -5,20 +5,24 @@
 #   a one-time key   so the vault token can arrive encrypted (the provider's API carries only ciphertext)
 #   OneCLI           the current release, one direct download, checked against its published checksum
 #   Rex              the current stable archive into ~/.local/bin, checked against its published checksum
+#   the sandbox's id asked from Boat with the sandbox's own sign-in, which the idle watcher needs
 #   custom.sh        your own setup, when you have one. The session does not wait for it.
 # The idle watcher is not needed to start working, so it is installed last.
 #
-# A sandbox made from a saved image already has both tools. Then only the key is made.
+# It ends by writing one of two files in ~/.config/rex-sandbox: setup-ok, or setup-failed with the reasons.
+# A sandbox made from a saved image may already have both tools. Then they are not downloaded again.
 exec >/tmp/rex-sandbox-setup.log 2>&1
 now() { date +%s%3N; }
 C=$HOME/.config/rex-sandbox
 B=$HOME/.local/bin
 mkdir -p "$C" "$B"
+# Nothing from an earlier run (a saved image) may pass for this run's answer.
+rm -f "$C/setup-ok" "$C/setup-failed" "$C/sandbox-id" "$C/box.pem" "$C/box.pub"
 chmod 700 "$HOME/.ssh" 2>/dev/null
 case "$(uname -m)" in
   x86_64 | amd64) ARCH=amd64 ;;
   aarch64 | arm64) ARCH=arm64 ;;
-  *) echo "unsupported machine: $(uname -m)"; echo failed >"$C/setup-failed"; exit 1 ;;
+  *) echo "this kind of machine is not supported: $(uname -m)" >"$C/setup-failed"; exit 1 ;;
 esac
 echo "start $(now)"
 
@@ -77,17 +81,37 @@ TOOLS="$TOOLS $!"
 ) &
 TOOLS="$TOOLS $!"
 
+# The sandbox's own id, asked with the sandbox's own Boat sign-in. Without that sign-in the watcher could
+# never stop this sandbox, so the session is refused now instead of running up a bill later.
+(
+  for _ in 1 2 3 4; do
+    id=$(boat list --json 2>/dev/null | jq -r '(.sandboxes // [])[0].id // empty')
+    [ -n "$id" ] && break
+    sleep 0.5
+  done
+  [ -n "$id" ] && echo "$id" >"$C/sandbox-id"
+  echo "self $(now) ${id:-none}"
+) &
+TOOLS="$TOOLS $!"
+
 # shellcheck disable=SC2086
 wait $TOOLS
-if [ -f "$C/rex-ready" ] && [ -f "$C/onecli-ready" ] && [ -s "$C/box.pub" ]; then
+WHY=""
+[ -s "$C/box.pub" ] || WHY="${WHY}the one-time key could not be made. "
+[ -f "$C/onecli-ready" ] || WHY="${WHY}OneCLI could not be downloaded or its checksum did not match. "
+[ -f "$C/rex-ready" ] || WHY="${WHY}Rex could not be downloaded, its checksum did not match, or its server did not install. "
+[ -s "$C/sandbox-id" ] || WHY="${WHY}the sandbox has no Boat sign-in of its own, so it could not stop itself when idle. Turn it on for the Boat environment you use: boat env set <name> --boat-credentials true. "
+if [ -z "$WHY" ]; then
   echo "tools $(now)"
+  touch "$C/setup-ok"
 else
   echo "tools-failed $(now)"
-  echo failed >"$C/setup-failed"
+  echo "$WHY" >"$C/setup-failed"
 fi
 
-# The idle watcher. It arrived as a plain file with the create call, or is already in the image.
-if [ -f "$C/rex-sandbox-watch" ] && ! systemctl is-enabled rex-sandbox-watch >/dev/null 2>&1; then
+# The idle watcher. It arrived as a plain file with the create call. It is installed every time, so that a
+# sandbox made from a saved image runs this version and not the image's.
+if [ -f "$C/rex-sandbox-watch" ]; then
   sudo install -m 755 "$C/rex-sandbox-watch" /usr/local/bin/rex-sandbox-watch
   sudo tee /etc/systemd/system/rex-sandbox-watch.service >/dev/null <<UNIT
 [Unit]
@@ -104,7 +128,8 @@ RestartSec=5
 WantedBy=multi-user.target
 UNIT
   sudo systemctl daemon-reload
-  sudo systemctl enable --now rex-sandbox-watch >/dev/null 2>&1
+  sudo systemctl enable rex-sandbox-watch >/dev/null 2>&1
+  sudo systemctl restart rex-sandbox-watch >/dev/null 2>&1
 fi
 echo "watcher $(now)"
 wait
