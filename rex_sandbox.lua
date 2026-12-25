@@ -76,13 +76,16 @@ function M.setup(opts)
       .. "or set setup{ cli = \"/full/path/to/%s\" }."):format(cli, cli), 0)
   end
 
-  -- Run the helper and return its JSON answer, or raise one clear sentence.
-  local function run(args, timeout)
+  -- Run the helper and return its JSON answer, or raise one clear sentence. Rex stops a command that runs
+  -- past its time, and the helper then removes what it had made, so nothing half-made is left.
+  local function run(args, timeout, when_slow)
     local argv = { bin() }
     for _, a in ipairs(args) do argv[#argv + 1] = a end
     local r, err = rex.exec(argv, { timeout = timeout or 28 })
     if not r then error("rex-sandbox: the command didn't start: " .. tostring(err), 0) end
-    if r.timed_out then error("rex-sandbox: that took too long. It may still finish. Look again in a moment.", 0) end
+    if r.timed_out then
+      error("rex-sandbox: that took too long and was stopped. " .. (when_slow or "Try again in a moment."), 0)
+    end
     if not r.ok then
       local why = last_line(r.stderr ~= "" and r.stderr or r.stdout)
       error("rex-sandbox: " .. (why ~= "" and why or "the command failed"), 0)
@@ -124,13 +127,15 @@ function M.setup(opts)
     if name and name ~= "" then args[#args + 1] = name end
     args[#args + 1] = "--json"
     for _, f in ipairs(new_flags()) do args[#args + 1] = f end
-    local res = run(args, 28)
+    local res = run(args, 28, "Nothing was left behind. Try again.")
     connect(res.name)
     return res
   end
 
   local function open(name, state)
-    if state ~= "awake" then run({ "wake", name, "--json" }, 28) end
+    if state ~= "awake" then
+      run({ "wake", name, "--json" }, 28, "The sandbox may still be waking. Open it again in a moment.")
+    end
     connect(name)
   end
 
@@ -234,7 +239,7 @@ function M.setup(opts)
     args = { name = "string" },
     run = function(ctx, args)
       if not (args and args.name and args.name ~= "") then error("rex-sandbox: say which session: name=<name>", 0) end
-      local res = run({ "wake", args.name, "--json" }, 28)
+      local res = run({ "wake", args.name, "--json" }, 28, "The sandbox may still be waking. Open it again in a moment.")
       connect(args.name)
       return res
     end,

@@ -64,6 +64,14 @@ field() { jq -r --arg k "$2" '.[$k] // empty' "$(session_file "$1")" 2>/dev/null
 have_session() { [ -f "$(session_file "$1")" ] || die "no sandbox session named $1. See: rex-sandbox list"; }
 use_rex() { [ "$REX" != none ] && command -v "$REX" >/dev/null 2>&1; }
 
+# Run a command so that a stop signal is acted on at once. Bash runs a trap only between two commands, and
+# "wait" is the one command a signal cuts short. It matters because Rex stops an action's command after 30
+# seconds and kills it two seconds later.
+at_once() {
+  "$@" &
+  wait $!
+}
+
 # The key your computer shows to sandboxes. Made once, used for nothing else.
 ensure_key() {
   [ -f "$STATE/id_ed25519" ] && return 0
@@ -115,6 +123,14 @@ fi') || return 1
 
 # ------------------------------------------------------------------------------------------------- vault
 
+# OneCLI says what went wrong as one JSON line. Make a sentence of it.
+onecli_why() { # file
+  local raw why
+  raw=$(head -c 600 "$1" 2>/dev/null | tr '\n' ' ')
+  why=$(printf '%s' "$raw" | jq -r 'select(.error != null) | .error + (if .action then ". To fix: " + .action else "" end)' 2>/dev/null)
+  printf '%s' "${why:-${raw:-it gave no reason}}"
+}
+
 # Start one OneCLI session for a sandbox session, in the background. The answer lands in <dir>/session.json.
 VS_PID=""
 start_vault_session() { # name dir
@@ -133,11 +149,11 @@ start_vault_session() { # name dir
 # inside and a Rex session is opened when none is. Sets HAND_SID to the OneCLI session's id, or HAND_WHY.
 HAND_SID="" HAND_WHY=""
 hand_over() { # name id dir
-  local name=$1 id=$2 dir=$3 api apienv="" ct reply
+  local name=$1 id=$2 dir=$3 api apienv="" ct
   HAND_SID="" HAND_WHY=""
   wait "$VS_PID"
   HAND_SID=$(jq -r '.id // empty' "$dir/session.json" 2>/dev/null)
-  [ -n "$HAND_SID" ] || { HAND_WHY="OneCLI did not start a session: $(head -c 300 "$dir/onecli.err" | tr '\n' ' ')"; return 1; }
+  [ -n "$HAND_SID" ] || { HAND_WHY="OneCLI did not start a session: $(onecli_why "$dir/onecli.err")"; return 1; }
   # The API address is written into a script that runs in the sandbox, so it must look like an address.
   api=$(jq -r '.api // empty' "$dir/session.json" 2>/dev/null)
   if [ -n "$api" ]; then
@@ -149,7 +165,7 @@ hand_over() { # name id dir
     base64 | tr -d '\n')
   rm -f "$dir/session.json"
   [ -n "$ct" ] || { HAND_WHY="could not encrypt the session token for the sandbox"; return 1; }
-  reply=$(provider_run "$id" 90 "export PATH=\$HOME/.local/bin:\$PATH; C=\$HOME/.config/rex-sandbox
+  at_once provider_run "$id" 90 "export PATH=\$HOME/.local/bin:\$PATH; C=\$HOME/.config/rex-sandbox
 until [ -f \$C/setup-ok ] || [ -f \$C/setup-failed ]; do sleep 0.03; done
 [ -f \$C/setup-failed ] && { cat \$C/setup-failed; exit 3; }
 echo $ct | base64 -d | openssl pkeyutl -decrypt -inkey \$C/box.pem -pkeyopt rsa_padding_mode:oaep |
@@ -163,39 +179,63 @@ for s in \$(rex ls --json 2>/dev/null | jq -r '.sessions // [] | .[].session_id'
   if [ \"\$(rex window ls -s \"\$s\" 2>/dev/null | tail -n +2 | wc -l)\" -gt 0 ]; then n=\$((n + 1)); else rex kill \"\$s\" >/dev/null 2>&1; fi
 done
 [ \$n -gt 0 ] || rex new $name >/dev/null 2>&1 || { echo 'Rex could not open a session'; exit 5; }
-echo ok") || { HAND_WHY="the sandbox could not be connected: $(printf '%s' "$reply" | tail -3 | tr '\n' ' ')"; return 1; }
+echo ok" >"$dir/reply" || { HAND_WHY="the sandbox could not be connected: $(tail -3 "$dir/reply" 2>/dev/null | tr '\n' ' ')"; return 1; }
 }
 
 # ---------------------------------------------------------------------------------------------------- new
 
 # What "new" has made so far. Not local on purpose: the exit trap that undoes a failed "new" runs after
 # cmd_new has returned, and a local would be gone by then.
-N_NAME="" N_ID="" N_SID="" N_HOSTED="" N_OK="" N_TMP="" N_T0=0
+N_NAME="" N_ID="" N_HOSTED="" N_OK="" N_TMP="" N_CPID="" N_T0=0
 
 step() { say "[$(($(now_ms) - N_T0)) ms] $*"; }
 
 # All or nothing. When a step fails, what the earlier steps made is removed again: a half-made session
-# would cost money and hold vault access that nobody is using.
+# would cost money and hold vault access that nobody is using. The removal runs as a job of its own and
+# takes no signals, so it finishes even when this process is killed while it waits for it.
+undo_work() {
+  trap '' PIPE HUP INT TERM
+  local sid=$HAND_SID id=$N_ID i
+  # The two calls that were under way may still be answering. Their ids land in files.
+  # shellcheck disable=SC2034
+  for i in $(seq 1 80); do
+    [ -n "$sid" ] || sid=$(jq -r '.id // empty' "$N_TMP/session.json" 2>/dev/null)
+    [ -n "$id" ] || id=$(cat "$N_TMP/created.id" 2>/dev/null)
+    { [ -n "$sid" ] || ! kill -0 "$VS_PID" 2>/dev/null; } &&
+      { [ -n "$id" ] || ! kill -0 "$N_CPID" 2>/dev/null; } && break
+    sleep 0.1
+  done
+  ([ -n "$sid" ] && "$ONECLI" sessions end "$sid" --yes >/dev/null 2>&1 && say "OneCLI session ended") &
+  (
+    [ -n "$id" ] || exit 0
+    # A sandbox that is still starting may refuse to go at first.
+    # shellcheck disable=SC2034
+    for i in 1 2 3 4 5 6 7 8 9 10; do
+      provider_delete "$id" >/dev/null && { say "sandbox $id deleted"; exit 0; }
+      sleep 2
+    done
+    say "the sandbox $id could not be deleted. Delete it at your provider"
+  ) &
+  [ -n "$N_HOSTED" ] && "$REX" hosts remove "$N_NAME" >/dev/null 2>&1
+  wait
+  rm -f "$(session_file "$N_NAME")" "$STATE/ssh.d/$N_NAME.conf" "$STATE/known_hosts.d/$N_NAME"
+  rm -rf "$N_TMP"
+}
+
 undo_new() {
   [ -n "$N_NAME" ] || return 0
   rmdir "$STATE/sessions/$N_NAME.lock" 2>/dev/null
   if [ -z "$N_OK" ]; then
     say "removing what was made"
-    if [ -n "$VS_PID" ] && [ -z "$N_SID" ]; then
-      wait "$VS_PID" 2>/dev/null
-      N_SID=$(jq -r '.id // empty' "$N_TMP/session.json" 2>/dev/null)
-    fi
-    [ -n "$N_SID" ] && "$ONECLI" sessions end "$N_SID" --yes >/dev/null 2>&1 && say "OneCLI session ended"
-    [ -n "$N_HOSTED" ] && "$REX" hosts remove "$N_NAME" >/dev/null 2>&1
-    [ -n "$N_ID" ] || N_ID=$(cat "$N_TMP/created.id" 2>/dev/null)
-    [ -n "$N_ID" ] && provider_delete "$N_ID" >/dev/null && say "sandbox $N_ID deleted"
-    rm -f "$(session_file "$N_NAME")" "$STATE/ssh.d/$N_NAME.conf" "$STATE/known_hosts.d/$N_NAME"
+    undo_work &
+    wait $!
+  else
+    rm -rf "$N_TMP"
   fi
-  [ -n "$N_TMP" ] && rm -rf "$N_TMP"
 }
 
 cmd_new() {
-  local name="" id="" tmp ipid state host port files
+  local name="" id="" tmp ipid state host port files lock
   while [ $# -gt 0 ]; do
     case "$1" in
       --json) JSON=1 ;;
@@ -218,7 +258,10 @@ cmd_new() {
   command -v "$ONECLI" >/dev/null 2>&1 || die "the onecli command is missing. See https://onecli.sh"
   provider_check >&2 || exit 1
   ensure_key
-  mkdir "$STATE/sessions/$name.lock" 2>/dev/null || die "a sandbox session named $name is being made right now"
+  # One "new" per name at a time. A lock left by a run that was killed is taken over after two minutes.
+  lock=$STATE/sessions/$name.lock
+  [ -n "$(find "$lock" -maxdepth 0 -mmin +2 2>/dev/null)" ] && rmdir "$lock" 2>/dev/null
+  mkdir "$lock" 2>/dev/null || die "a sandbox session named $name is being made right now"
 
   N_NAME=$name
   N_T0=$(now_ms)
@@ -239,7 +282,10 @@ cmd_new() {
     ".config/rex-sandbox/watch.env=$tmp/watch.env"
     ".config/systemd/user/rex.service.d/10-rex-sandbox-claim.conf=$ROOT/sandbox/rex-claim.conf")
   [ -n "$CUSTOM" ] && files+=(".config/rex-sandbox/custom.sh=$CUSTOM")
-  id=$(provider_create "$name" "$ROOT/sandbox/setup.sh" "$tmp/created.id" "${files[@]}")
+  provider_create "$name" "$ROOT/sandbox/setup.sh" "$tmp/created.id" "${files[@]}" >"$tmp/ready.id" &
+  N_CPID=$!
+  wait "$N_CPID"
+  id=$(cat "$tmp/ready.id" 2>/dev/null)
   N_ID=$id
   [ -n "$id" ] || die "the sandbox did not start: $(head -c 300 "$tmp/created.id.err" 2>/dev/null | tr '\n' ' ')"
   step "sandbox $id is ready"
@@ -247,7 +293,7 @@ cmd_new() {
   # 3. Its address, beside its host key and its one-time key.
   (provider_info "$id" >"$tmp/info") &
   ipid=$!
-  provider_run "$id" 60 'C=$HOME/.config/rex-sandbox
+  at_once provider_run "$id" 60 'C=$HOME/.config/rex-sandbox
 until [ -s $C/box.pub ] || [ -f $C/setup-failed ]; do sleep 0.03; done
 [ -s $C/box.pub ] || { cat $C/setup-failed; exit 3; }
 cut -d" " -f1,2 /etc/ssh/ssh_host_ed25519_key.pub
@@ -263,9 +309,8 @@ cat $C/box.pub' >"$tmp/keys" || die "the sandbox setup failed: $(tail -3 "$tmp/k
 
   # 4. The vault session goes in, and a Rex session opens.
   hand_over "$name" "$id" "$tmp"
-  N_SID=$HAND_SID
   [ -z "$HAND_WHY" ] || die "$HAND_WHY"
-  write_session "$name" "$id" "$N_SID" "$host" "$port"
+  write_session "$name" "$id" "$HAND_SID" "$host" "$port"
   step "vault connected and Rex session made"
 
   # 5. Tell Rex on this computer where the sandbox is.
@@ -440,7 +485,7 @@ EOF
 # ------------------------------------------------------------------------------------------------- doctor
 
 cmd_doctor() {
-  local bad=0 c msg
+  local bad=0 c msg known id nm
   line() { printf '%-9s %s\n' "$1" "$2"; }
   for c in jq openssl ssh nc base64 perl; do
     if command -v "$c" >/dev/null 2>&1; then line ok "$c"; else line MISSING "$c"; bad=1; fi
@@ -468,6 +513,19 @@ cmd_doctor() {
   fi
   [ -n "$CUSTOM" ] && line ok "custom setup: $CUSTOM"
   line info "sessions: $(find "$STATE/sessions" -name '*.json' 2>/dev/null | wc -l | tr -d ' '), settings in $STATE"
+  # What carries rex-sandbox's name but belongs to no session on this computer: made on another computer
+  # of yours, or left by a start that was cut off before it could clean up.
+  known=$(cat "$STATE"/sessions/*.json 2>/dev/null | jq -r '.id, .onecli_session' 2>/dev/null)
+  provider_named 2>/dev/null | while read -r id nm; do
+    printf '%s\n' "$known" | grep -qxF "$id" ||
+      line note "the sandbox $nm ($id) belongs to no session here. If no other computer of yours uses it: $(provider_delete_hint "$id")"
+  done
+  "$ONECLI" sessions list --json 2>/dev/null |
+    jq -r '.[]? | select(.status == "live" and ((.name // "") | startswith("rex-sandbox-"))) | "\(.id) \(.name)"' 2>/dev/null |
+    while read -r id nm; do
+      printf '%s\n' "$known" | grep -qxF "$id" ||
+        line note "the vault session $nm belongs to no session here. If no other computer of yours uses it: onecli sessions end $id --yes"
+    done
   return $bad
 }
 

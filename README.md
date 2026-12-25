@@ -1,0 +1,222 @@
+# rex-sandbox
+
+Open each [Rex](https://www.superlogical.com/rex) session in its own cloud sandbox. Programs in the sandbox reach
+your [OneCLI](https://onecli.sh) vault and hold none of your keys.
+
+You pick **Sandbox: New Session** in Rex. A few seconds later you are in a terminal on a fresh machine, where
+`gh`, `curl` and your coding agent can call the services in your vault. Leave it alone and the sandbox goes to
+sleep. Come back and it wakes up where you left it.
+
+| | |
+|---|---|
+| A new session | 7 to 8 seconds, measured. 4 seconds when the provider is quick |
+| Waking a sleeping session | 3 to 4 seconds |
+| A sleeping session costs | nothing for compute. Its disk is kept |
+| Keys inside the sandbox | none of yours. One OneCLI session token, for this sandbox only |
+
+Sandboxes come from [Boat](https://boat.dev) today. The provider is one small file, so another service can
+be added (see [Another provider](#another-provider)).
+
+> **Status: new.** Every command and every action below was run live against Boat and OneCLI, with a Linux
+> machine in the role of your computer. It has not been run yet with the Rex app on a Mac or on a phone. See
+> [What was tested](#what-was-tested).
+
+## What you need
+
+- Rex 1.0.1 or newer, on the computer that runs your Rex server.
+- The `boat` command, signed in (`boat login`).
+- The `onecli` command 3.27 or newer, signed in (`onecli login`), with a vault.
+- `jq`. The rest is on a Mac and on most Linux machines already: `bash`, `ssh`, `nc`, `openssl`, `perl`.
+
+## Install
+
+```sh
+git clone https://github.com/onecli/rex-sandbox && sh rex-sandbox/install.sh
+```
+
+No `sudo`. The installer:
+
+- copies the program to `~/.local/share/rex-sandbox` and links `~/.local/bin/rex-sandbox`,
+- puts the plugin in `~/.config/rex/rex_sandbox.lua` and adds one line to `~/.config/rex/init.lua`,
+- adds one line at the top of `~/.ssh/config`: `Include ~/.config/rex-sandbox/ssh.d/*.conf`.
+
+It then runs `rex-sandbox doctor`, which says what is missing. Run it again any time. `sh install.sh --uninstall`
+takes all of it out again and leaves your sessions alone.
+
+## Use
+
+In Rex, open the command palette:
+
+| Action | What it does |
+|---|---|
+| **Sandbox: New Session** | Asks for a name, makes the sandbox, connects it to your vault, opens it |
+| **Sandbox: Sessions…** | Your sessions with their state. Pick one to open it, put it to sleep or delete it |
+
+Or from a shell:
+
+```sh
+rex-sandbox new api-fix          # make a session
+rex-sandbox list                 # your sessions: awake, asleep, busy or gone
+rex-sandbox wake api-fix         # wake it. Also repairs a session that stopped connecting
+rex-sandbox sleep api-fix        # stop it now. Its disk is kept
+rex-sandbox delete api-fix       # end its vault access and delete the sandbox for good
+ssh api-fix.rex-sandbox          # plain ssh works too
+rex-sandbox doctor               # check the setup, and list leftovers
+```
+
+`new`, `list` and `wake` take `--json`.
+
+Inside a session nothing is special. The vault is already connected:
+
+```sh
+curl https://api.github.com/user     # answered with your vault's GitHub key, which the sandbox never sees
+onecli status                        # the session this sandbox holds
+```
+
+## Sleeping and waking
+
+A small watcher runs inside each sandbox. It looks every 20 seconds.
+
+- **Busy.** A terminal had input or output in the last 40 seconds, or the programs in your Rex session used
+  more than 5% of a CPU. The sandbox stays on.
+- **Idle for 15 minutes.** The sandbox stops. Your files, your Rex session and the vault session are kept.
+  `wake` brings it back in 3 to 4 seconds, programs still running.
+- **Closed for 10 minutes.** You closed the Rex session (its last tab). The watcher ends the vault session,
+  then stops the sandbox. If you wake it later it gets a new vault session and a new Rex session.
+
+A connection never wakes a sandbox by accident: ssh to a sleeping session is refused in a third of a second
+with `api-fix is asleep`. Only `wake` and the palette's **Open** wake it.
+
+If the watcher itself dies, Boat stops the sandbox 30 minutes later. While you work the watcher keeps
+pushing that timer forward.
+
+## Settings
+
+Set them in the plugin, as flags, as `REX_SANDBOX_*` variables, or as `KEY=value` lines in
+`~/.config/rex-sandbox/config`. A flag wins over a variable, a variable over the file.
+
+```lua
+require("rex_sandbox").setup{
+  vault = "work",              -- the OneCLI vault. Default: your default vault
+  services = "github,linear",  -- which of its services a session may use. Default: all
+  idle_minutes = 30,           -- sleep after this long with nothing happening. Default: 15
+  size = "medium",             -- the sandbox size. Default: small
+  keys = { new = "cmd+shift+n", sessions = "cmd+shift+b" },
+}
+```
+
+| Plugin option | Flag | Config file | Default |
+|---|---|---|---|
+| `vault` | `--vault` | `VAULT` | your default vault |
+| `services` | `--services` | `SERVICES` | `all` |
+| `idle_minutes` | `--idle` | `IDLE_MINUTES` | `15` |
+| | | `CLOSE_MINUTES` | `10` |
+| `size` | `--size` | `SIZE` | `small` |
+| `image` | `--image` | `IMAGE` | a plain sandbox |
+| `custom` | `--custom` | `CUSTOM` | `~/.config/rex-sandbox/custom.sh` when it exists |
+| | | `BOAT_ENVIRONMENT` | `rex-sandbox`, made for you |
+| | | `KIND` | `claude` (the agent OneCLI sets the session up for) |
+| `cli` | | | `rex-sandbox` |
+| `label`, `category`, `keys` | | | how the actions are named, grouped and bound |
+
+## Your own setup
+
+Put a script at `~/.config/rex-sandbox/custom.sh` and it runs in every new sandbox, as the sandbox's user
+(`sudo` works). It runs beside the rest of the setup, so the session does not wait for it.
+[`examples/custom.sh`](examples/custom.sh) installs a coding agent: the session was ready after 7 seconds and
+the agent 6 seconds later.
+
+Never put a key in that script. It travels through your sandbox provider. Keys belong in the vault.
+
+A plain Boat sandbox already has `git`, `gh`, `node`, `pnpm`, `python3`, `uv`, `docker`, `claude`, `codex`
+and `opencode`.
+
+For a heavy setup (a large repository with its packages installed), save an image once and start from it:
+
+```sh
+boat new --name my-base            # a plain sandbox. Clone and install what you need in it
+boat snapshot <its-id> my-base     # save it
+```
+
+Then set `image = "my-base"`. An image makes a session slower to start, 19 to 22 seconds measured with 1.1 GB
+of packages, but that beat 25 to 42 seconds for cloning and installing each time. For a light setup, use
+`custom.sh` and no image.
+
+## How it works
+
+```mermaid
+sequenceDiagram
+    participant You as Your computer
+    participant Boat
+    participant Box as The sandbox
+    participant Vault as OneCLI
+    You->>Boat: make a sandbox (carries your SSH key and a setup script)
+    You->>Vault: start a session (beside the create, so it costs no time)
+    Boat->>Box: start
+    Box->>Box: install Rex and OneCLI, make a one-time key (about 1 second, side by side)
+    You->>Box: the session token, encrypted to that one-time key
+    Box->>Vault: connect
+    You->>Box: Rex connects over ssh
+```
+
+- **One sandbox, one Rex session, one vault session.** They are made together and deleted together. When
+  any step of `new` fails, or it is interrupted, what it made so far is removed again.
+- **The token never passes through the provider in the clear.** Commands sent through Boat can be kept in
+  Boat's history, so the sandbox makes a one-time RSA key, and only the token encrypted to it is sent. The
+  key is deleted right after.
+- **The sandbox holds none of your Boat account.** Sandboxes start from a Boat environment named
+  `rex-sandbox`, which the first `new` makes. It passes no GitHub access, no secrets and no agent logins. It
+  passes one thing: Boat's own sign-in for that sandbox, which can see and stop that sandbox and nothing else
+  in your account. The watcher needs it to stop the sandbox.
+- **ssh checks the host key.** Each sandbox's host key is read through Boat's API, not on first connect, and
+  ssh is strict about it. When a sandbox comes back at a new address after a long sleep, the address and key
+  are looked up again.
+- **What is on your computer:** `~/.config/rex-sandbox`, with one small file per session, an SSH key used
+  for sandboxes only, and the ssh entries. No token is stored there.
+
+## Good to know
+
+- **Boat keeps a stopped sandbox for 14 days.** Wake a session within that time or save what matters.
+- **Do not power the sandbox off from inside** (`sudo poweroff`). Boat does not notice and keeps it listed as
+  running. Use `rex-sandbox sleep`.
+- **Where sandboxes run is Boat's choice.** There is no region setting. Far from the sandbox, opening an ssh
+  connection takes a few seconds more.
+- **Leftovers.** `rex-sandbox doctor` lists sandboxes and vault sessions that carry a `rex-sandbox-` name
+  but belong to no session on this computer, with the command that removes each. They can come from another
+  computer of yours, so it never removes them by itself.
+- **With your computer off.** The plugin runs where your Rex server runs. Install it on a machine that is
+  always on, connect your phone to that machine's Rex, and sessions work with your laptop closed.
+
+## What was tested
+
+Run live on 25 December 2026, against Boat and OneCLI, with Rex 1.0.1:
+
+- `new`, `list`, `wake`, `sleep`, `delete`, `doctor`, the installer (twice in a row) and plain ssh.
+- A call from inside a sandbox: 401 direct, 200 through the vault.
+- Going idle and stopping, waking with the session intact, a busy terminal and a busy CPU keeping it awake.
+- Closing the Rex session: the vault session ended, and a wake brought a new one.
+- A failed `new` (a wrong vault, a setup that fails) and a `new` stopped and killed at four different
+  moments: nothing was left behind in any of them.
+- A changed host key: ssh refused, `wake` repaired it.
+- All four plugin actions through the Rex server, and the session picker with scripted answers
+  ([`test/smoke.lua`](test/smoke.lua)).
+
+Not tested yet: the Rex app on a Mac and on a phone showing and opening the sandbox host, and how a
+particular coding agent's idle screen looks to the watcher.
+
+## Another provider
+
+[`providers/boat.sh`](providers/boat.sh) is the whole of what rex-sandbox asks from Boat on your computer:
+ten small functions, listed at the top of the file. Write a file beside it with the same functions and set
+`PROVIDER=<its name>`. The watcher inside the sandbox calls the provider in three functions at the top of
+[`sandbox/rex-sandbox-watch`](sandbox/rex-sandbox-watch).
+
+## Develop
+
+```sh
+sh test/check.sh                                                     # the plugin loads, with every option
+rex do test/smoke.lua plugin=$PWD/rex_sandbox.lua action=list        # one action, prompts answered by flags
+shellcheck bin/rex-sandbox providers/*.sh sandbox/*.sh install.sh
+```
+
+MIT licence.

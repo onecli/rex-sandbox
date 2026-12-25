@@ -13,6 +13,8 @@
 #   provider_wake <id>                                0 once the sandbox is awake, waits out a stop in progress
 #   provider_stop <id> / provider_delete <id>         these three print the provider's reason when they fail
 #   provider_states                                   print "<id> <awake|asleep|busy>" for every sandbox
+#   provider_named                                    print "<id> <name>" for every sandbox rex-sandbox made
+#   provider_delete_hint <id>                         print the provider's own command that deletes a sandbox
 #
 # Nothing secret may go through provider_create or provider_run: Boat can keep what commands print.
 # $STATE (rex-sandbox's own folder) is there for a small note of the provider's own.
@@ -74,11 +76,12 @@ provider_create() {
     read -r ev id <<EOF
 $(printf '%s' "$line" | jq -r '"\(.event // "-") \(.id // "")"' 2>/dev/null)
 EOF
-    # Boat says why it refused on standard output, as one more event.
-    [ "$ev" = error ] && printf '%s' "$line" | jq -r '.error // .code // "boat refused"' >>"$idfile.err"
-    [ -n "$id" ] && [ ! -s "$idfile" ] && printf '%s' "$id" >"$idfile"
+    # Boat says why it refused on standard output, as one more event. (The folder may be gone already when
+    # a start is cut off and undone, hence the quiet writes.)
+    [ "$ev" = error ] && printf '%s' "$line" | jq -r '.error // .code // "boat refused"' 2>/dev/null >>"$idfile.err"
+    [ -n "$id" ] && [ ! -s "$idfile" ] && printf '%s' "$id" 2>/dev/null >"$idfile"
     [ "$ev" = ready ] && echo "$id"
-  done
+  done 2>/dev/null
   return 0
 }
 
@@ -128,3 +131,10 @@ provider_states() {
     echo "$id $(_boat_state "$state")"
   done
 }
+
+provider_named() {
+  boat list --all --json 2>/dev/null |
+    jq -r '(.sandboxes // .)[]? | select((.name // "") | startswith("rex-sandbox-")) | "\(.id) \(.name)"'
+}
+
+provider_delete_hint() { echo "boat delete $1 --yes"; }

@@ -82,7 +82,12 @@ while sleep "$EVERY"; do
     prev_cpu=$(cpu_usec)
     last_tick=$now
     # Whatever stop timer the sandbox woke with, give it a full one now.
-    if self_extend; then last_extend=$now; else last_extend=0; fi
+    if self_extend; then
+      last_extend=$now
+      log "stop timer pushed"
+    else
+      last_extend=0
+    fi
     continue
   fi
   cpu=$(cpu_usec)
