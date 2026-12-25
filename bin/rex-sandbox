@@ -104,16 +104,22 @@ write_session() { # name id onecli_session host port [at]. "at" is when the addr
 }
 
 # Read the sandbox's SSH host key through the provider and remember it under the session's own alias.
-# With a <dir>, the same visit asks whether the sandbox closed its vault session (its Rex session was closed
-# and the watcher ended it). Then the sandbox makes a new one-time key, whose public half lands in
-# <dir>/box.pub. The file is empty when the vault session is still open.
+# With a <dir> it is the visit of a wake, and does two things more. It tells the watcher that somebody
+# wants this sandbox now, so the idle clock starts again (a short sleep would otherwise go unnoticed inside).
+# And it asks whether the sandbox closed its vault session (its Rex session was closed and the watcher ended
+# it). Then the sandbox makes a new one-time key, whose public half lands in <dir>/box.pub. The file is
+# empty when the vault session is still open.
 learn_host_key() {
   local name=$1 id=$2 dir=${3:-} out key
   out=$(provider_run "$id" 30 'C=$HOME/.config/rex-sandbox
 cut -d" " -f1,2 /etc/ssh/ssh_host_ed25519_key.pub
-if [ -n "'"${dir:+yes}"'" ] && [ -f $C/vault-closed ]; then
-  (umask 077; openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out $C/box.pem 2>/dev/null)
-  openssl pkey -in $C/box.pem -pubout 2>/dev/null
+if [ -n "'"${dir:+yes}"'" ]; then
+  mkdir -p $HOME/.local/state/rex-sandbox
+  echo $(($(date +%s) + 90)) >$HOME/.local/state/rex-sandbox/keep-awake
+  if [ -f $C/vault-closed ]; then
+    (umask 077; openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out $C/box.pem 2>/dev/null)
+    openssl pkey -in $C/box.pem -pubout 2>/dev/null
+  fi
 fi') || return 1
   key=$(printf '%s\n' "$out" | head -1)
   [ -n "$key" ] || return 1
@@ -320,7 +326,7 @@ cat $C/box.pub' >"$tmp/keys" || die "the sandbox setup failed: $(tail -3 "$tmp/k
   fi
   N_OK=1
   if [ -n "$JSON" ]; then
-    jq -n --arg name "$name" --arg id "$id" --arg host "$name.rex-sandbox" --argjson ms "$(($(now_ms) - N_T0))" \
+    jq -cn --arg name "$name" --arg id "$id" --arg host "$name.rex-sandbox" --argjson ms "$(($(now_ms) - N_T0))" \
       '{name: $name, id: $id, host: $host, ms: $ms}'
   else
     echo "$name is ready ($id). In Rex, open the host $name. From a shell: ssh $name.rex-sandbox"
@@ -393,7 +399,7 @@ EOF
   write_session "$name" "$id" "$sid" "$host" "$port"
   rm -f "$STATE/sessions/$name.refused"
   if [ -n "$JSON" ]; then
-    jq -n --arg name "$name" --arg id "$id" --arg was "$was" --arg host "$name.rex-sandbox" \
+    jq -cn --arg name "$name" --arg id "$id" --arg was "$was" --arg host "$name.rex-sandbox" \
       --argjson renewed "$renewed" --argjson ms "$(($(now_ms) - t0))" \
       '{name: $name, id: $id, was: $was, state: "awake", host: $host, new_vault_session: $renewed, ms: $ms}'
   else

@@ -224,7 +224,8 @@ function M.setup(opts)
     end,
   }
 
-  -- For scripts: `rex do sandbox_list`, `rex do sandbox_open name=work`. No picker.
+  -- For scripts. `rex do sandbox_list` needs no app. `rex do -C <client> sandbox_open name=work` wakes a
+  -- session and opens it in that app (Rex wants to know which app when none is in front). No picker.
   rex.action{
     name = PREFIX .. "list",
     title = TITLE .. "List (for scripts)",

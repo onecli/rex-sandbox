@@ -11,6 +11,8 @@
 #
 # It ends by writing one of two files in ~/.config/rex-sandbox: setup-ok, or setup-failed with the reasons.
 # A sandbox made from a saved image may already have both tools. Then they are not downloaded again.
+# (Boat gives a sandbox made from an image a sign-in of its own only when the image was saved from a sandbox
+# that had one. An image saved from a `boat new --no-env` sandbox gives sandboxes with none. Seen live.)
 exec >/tmp/rex-sandbox-setup.log 2>&1
 now() { date +%s%3N; }
 C=$HOME/.config/rex-sandbox
@@ -100,7 +102,7 @@ WHY=""
 [ -s "$C/box.pub" ] || WHY="${WHY}the one-time key could not be made. "
 [ -f "$C/onecli-ready" ] || WHY="${WHY}OneCLI could not be downloaded or its checksum did not match. "
 [ -f "$C/rex-ready" ] || WHY="${WHY}Rex could not be downloaded, its checksum did not match, or its server did not install. "
-[ -s "$C/sandbox-id" ] || WHY="${WHY}the sandbox has no Boat sign-in of its own, so it could not stop itself when idle. Turn it on for the Boat environment you use: boat env set <name> --boat-credentials true. "
+[ -s "$C/sandbox-id" ] || WHY="${WHY}the sandbox has no Boat sign-in of its own, so it could never stop itself when idle. If you start from an image, save that image from a sandbox made with: boat new --environment rex-sandbox. Otherwise turn the sign-in on for the Boat environment you use: boat env set <name> --boat-credentials true. "
 if [ -z "$WHY" ]; then
   echo "tools $(now)"
   touch "$C/setup-ok"

@@ -9,8 +9,8 @@ sleep. Come back and it wakes up where you left it.
 
 | | |
 |---|---|
-| A new session | 7 to 8 seconds, measured. 4 seconds when the provider is quick |
-| Waking a sleeping session | 3 to 4 seconds |
+| A new session | 6 to 9 seconds, measured |
+| Waking a sleeping session | about 4 seconds |
 | A sleeping session costs | nothing for compute. Its disk is kept |
 | Keys inside the sandbox | none of yours. One OneCLI session token, for this sandbox only |
 
@@ -23,9 +23,9 @@ be added (see [Another provider](#another-provider)).
 
 ## What you need
 
-- Rex 1.0.1 or newer, on the computer that runs your Rex server.
+- Rex, on the computer that runs your Rex server. Tested with Rex 1.0.1.
 - The `boat` command, signed in (`boat login`).
-- The `onecli` command 3.27 or newer, signed in (`onecli login`), with a vault.
+- The `onecli` command, signed in (`onecli login`), with a vault. Tested with OneCLI 3.27.
 - `jq`. The rest is on a Mac and on most Linux machines already: `bash`, `ssh`, `nc`, `openssl`, `perl`.
 
 ## Install
@@ -80,7 +80,7 @@ A small watcher runs inside each sandbox. It looks every 20 seconds.
 - **Busy.** A terminal had input or output in the last 40 seconds, or the programs in your Rex session used
   more than 5% of a CPU. The sandbox stays on.
 - **Idle for 15 minutes.** The sandbox stops. Your files, your Rex session and the vault session are kept.
-  `wake` brings it back in 3 to 4 seconds, programs still running.
+  `wake` brings it back in about 4 seconds, programs still running.
 - **Closed for 10 minutes.** You closed the Rex session (its last tab). The watcher ends the vault session,
   then stops the sandbox. If you wake it later it gets a new vault session and a new Rex session.
 
@@ -124,7 +124,7 @@ require("rex_sandbox").setup{
 Put a script at `~/.config/rex-sandbox/custom.sh` and it runs in every new sandbox, as the sandbox's user
 (`sudo` works). It runs beside the rest of the setup, so the session does not wait for it.
 [`examples/custom.sh`](examples/custom.sh) installs a coding agent: the session was ready after 7 seconds and
-the agent 6 seconds later.
+the agent 7 seconds after that.
 
 Never put a key in that script. It travels through your sandbox provider. Keys belong in the vault.
 
@@ -134,13 +134,18 @@ and `opencode`.
 For a heavy setup (a large repository with its packages installed), save an image once and start from it:
 
 ```sh
-boat new --name my-base            # a plain sandbox. Clone and install what you need in it
-boat snapshot <its-id> my-base     # save it
+boat new --environment rex-sandbox --name my-base   # a plain sandbox. Clone and install what you need in it
+boat snapshot <its-id> my-base                      # save it
 ```
 
-Then set `image = "my-base"`. An image makes a session slower to start, 19 to 22 seconds measured with 1.1 GB
-of packages, but that beat 25 to 42 seconds for cloning and installing each time. For a light setup, use
-`custom.sh` and no image.
+Then set `image = "my-base"`. Make the base in the `rex-sandbox` environment, as above (your first session
+makes that environment). An image saved from a `boat new --no-env` sandbox does not work: sandboxes started
+from it get no Boat sign-in and could never stop themselves, so `new` refuses and says so. And an image saved
+from a sandbox of your default environment would carry your own logins into every session.
+
+An image makes a session slower to start: 17 seconds in a test with an almost empty image, and 19 to 22
+seconds in an earlier test with 1.1 GB of packages. That still beat the 25 to 42 seconds of cloning and
+installing each time. For a light setup, use `custom.sh` and no image.
 
 ## How it works
 
@@ -165,9 +170,13 @@ sequenceDiagram
   Boat's history, so the sandbox makes a one-time RSA key, and only the token encrypted to it is sent. The
   key is deleted right after.
 - **The sandbox holds none of your Boat account.** Sandboxes start from a Boat environment named
-  `rex-sandbox`, which the first `new` makes. It passes no GitHub access, no secrets and no agent logins. It
-  passes one thing: Boat's own sign-in for that sandbox, which can see and stop that sandbox and nothing else
-  in your account. The watcher needs it to stop the sandbox.
+  `rex-sandbox`, which the first `new` makes (`boat env set rex-sandbox --safe-for-third-parties false
+  --github false --secrets false --agents-credentials false --boat-credentials true`). It passes no GitHub
+  access, no secrets and no agent logins. It passes one thing: Boat's own sign-in for that sandbox. We tried
+  that sign-in from inside a session: it listed its own sandbox only, could extend and stop it, and was
+  refused when it tried to read, run a command in, stop or delete another sandbox, make a sandbox, make an
+  API key or make an environment. The watcher needs it to stop the sandbox. To use an environment of your
+  own instead, set `BOAT_ENVIRONMENT`.
 - **ssh checks the host key.** Each sandbox's host key is read through Boat's API, not on first connect, and
   ssh is strict about it. When a sandbox comes back at a new address after a long sleep, the address and key
   are looked up again.
@@ -179,30 +188,48 @@ sequenceDiagram
 - **Boat keeps a stopped sandbox for 14 days.** Wake a session within that time or save what matters.
 - **Do not power the sandbox off from inside** (`sudo poweroff`). Boat does not notice and keeps it listed as
   running. Use `rex-sandbox sleep`.
-- **Where sandboxes run is Boat's choice.** There is no region setting. Far from the sandbox, opening an ssh
-  connection takes a few seconds more.
+- **Where sandboxes run is Boat's choice.** `boat new` has no region setting. In our test the sandboxes were
+  in Tokyo and the computer in Israel, a third of a second away for every round trip: opening an ssh
+  connection took 4.3 seconds, against 0.3 seconds from a machine near the sandbox. Typing feels that
+  distance too.
+- **`boat` inside a session.** A session's shell sends its web traffic through the vault, and the `boat`
+  command does not accept that. Inside a session, run it as `env -u HTTPS_PROXY -u https_proxy boat …`.
+  The sign-in it uses there reaches only that one sandbox.
+- **A narrow Boat key.** `boat login` with your account is the simple way. If you would rather give this
+  computer a Boat API key that can do less, it needs these actions: `sandbox.create`, `sandbox.delete`,
+  `sandbox.read`, `sandbox.update`, `sandbox.stop`, `sandbox.resume`, `exec`, `file.read`, `file.write`,
+  `ssh`, `account.read`. Boat's `full-sandbox` preset is not enough (it cannot create or resume). Such a key
+  cannot make the `rex-sandbox` environment, so make one yourself, set it up as in
+  [How it works](#how-it-works), and name it in `BOAT_ENVIRONMENT`.
 - **Leftovers.** `rex-sandbox doctor` lists sandboxes and vault sessions that carry a `rex-sandbox-` name
   but belong to no session on this computer, with the command that removes each. They can come from another
   computer of yours, so it never removes them by itself.
 - **With your computer off.** The plugin runs where your Rex server runs. Install it on a machine that is
-  always on, connect your phone to that machine's Rex, and sessions work with your laptop closed.
+  always on, connect your phone to that machine's Rex, and sessions work with your laptop closed. Do not use
+  a Boat sandbox as that machine: in our test a Boat sandbox could not reach another sandbox on the same
+  Boat machine.
 
 ## What was tested
 
-Run live on 25 December 2026, against Boat and OneCLI, with Rex 1.0.1:
+Run live on 25 December 2026, against Boat and OneCLI, with Rex 1.0.1 and OneCLI 3.27:
 
 - `new`, `list`, `wake`, `sleep`, `delete`, `doctor`, the installer (twice in a row) and plain ssh.
 - A call from inside a sandbox: 401 direct, 200 through the vault.
 - Going idle and stopping, waking with the session intact, a busy terminal and a busy CPU keeping it awake.
 - Closing the Rex session: the vault session ended, and a wake brought a new one.
-- A failed `new` (a wrong vault, a setup that fails) and a `new` stopped and killed at four different
-  moments: nothing was left behind in any of them.
-- A changed host key: ssh refused, `wake` repaired it.
+- The watcher stopped by hand: Boat's own timer stopped the sandbox.
+- A `new` that fails (a wrong vault, a sandbox with no Boat sign-in), a `new` stopped by Rex's own time
+  limit at six different moments, and a `new` killed outright at three: each removed its sandbox and its
+  vault session, and nothing was left behind.
+- A changed host key: ssh refused, `wake` repaired it. A wrong recorded address: the next ssh corrected it.
+- A sandbox deleted behind the tool's back: `list` says gone, `delete` cleans up.
+- A session from a saved image, and a custom setup script.
 - All four plugin actions through the Rex server, and the session picker with scripted answers
-  ([`test/smoke.lua`](test/smoke.lua)).
+  ([`test/smoke.lua`](test/smoke.lua)): open, sleep, delete, and cancelling at each question.
 
-Not tested yet: the Rex app on a Mac and on a phone showing and opening the sandbox host, and how a
-particular coding agent's idle screen looks to the watcher.
+Not tested yet: the Rex app on a Mac and on a phone showing and opening the sandbox host (the actions ask
+the app to connect, and the test machine had no app), and how a particular coding agent's idle screen looks
+to the watcher.
 
 ## Another provider
 
