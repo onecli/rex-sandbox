@@ -236,13 +236,13 @@ sequenceDiagram
   ([`bin/rex-sandbox-relay`](bin/rex-sandbox-relay), where `nc` was, and `nc` still when there is no
   `perl`). In the sandbox the setup turns the same switch on for sshd (`NoDelay=yes` on `ssh.socket`), and
   lets a connection keep its sending speed across a quiet moment (`net.ipv4.tcp_slow_start_after_idle = 0`,
-  in `/etc/sysctl.d/90-rex-sandbox.conf`). These are the two system settings it changes. A long sleep
-  undoes both, because the sandbox comes back on a machine that was started before it had this disk, so
-  every `wake` puts them into effect again, once per start of the machine. After two such wakes a typed key
-  came back after one round trip again (264 to 307 ms), where it took about 400 and up to 570 with the
-  settings lost. To a sandbox 285 ms away, a typed key came back after 285 ms
-  where it took up to 530, the sign-in took 2.7 seconds where it took 3.7, and a screen drawn after a pause
-  arrived in under 0.4 seconds where it took 0.6.
+  in `/etc/sysctl.d/90-rex-sandbox.conf`). These are the two system settings it changes. A long sleep can
+  undo both, because the sandbox comes back on a machine that was started before it had this disk, so
+  every `wake` puts them into effect again, once per start of the machine. After four such wakes, a typed
+  key came back after one round trip again (264 to 315 ms to Tokyo, 67 to 71 ms to Europe), where it took
+  about 400 and up to 570 with the settings lost. To a sandbox 285 ms away, a typed key came back after
+  285 ms where it took up to 530, the sign-in took 2.7 seconds where it took 3.7, and a screen drawn after a
+  pause arrived in under 0.4 seconds where it took 0.6.
 - **What is on your computer:** `~/.config/rex-sandbox`, with one small file per session, an SSH key used
   for sandboxes only, and the ssh entries. No token is stored there.
 
@@ -264,6 +264,11 @@ sequenceDiagram
   opens a connection of its own. A typed key comes back after one round trip. On the day we measured, the
   size seemed to decide the place: of some fifty `small` sandboxes about five in six landed in Tokyo, 4 of
   4 `large` ones in Europe, and of 5 `default` ones 2 in Tokyo and 3 in Europe. Boat promises none of this.
+- **Calls through the vault go by OneCLI's gateway, in Virginia.** So the place counts there too. From a
+  sandbox in Tokyo one small request through the vault took 0.97 to 0.99 seconds, where the same request
+  direct took 0.05, and a 4.6 MB download 2.4 to 2.6 seconds, where direct took 0.05. From a sandbox in
+  Europe: 0.46 to 0.49 seconds against 0.06, and 1.2 to 1.4 seconds against 0.1. The setup itself fetches
+  OneCLI and Rex before the vault is connected, so it does not pay this.
 - **`boat` inside a session.** A session's shell sends its web traffic through the vault, and the `boat`
   command does not accept that. Inside a session, run it as `env -u HTTPS_PROXY -u https_proxy boat …`.
   The sign-in it uses there reaches only that one sandbox.
