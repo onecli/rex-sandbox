@@ -108,9 +108,10 @@ we saw, not a promise of Boat's. Woken within a few minutes (4, 6 and 8 minutes 
 same machine as before: `wake` takes about 2 seconds and programs carry on where they stopped. After half
 an hour and more (31, 32, 37 and 70 minutes) Boat brought it back on another machine, one that was already
 running, and gave it your disk: `wake` took 9 to 18 seconds, nearly all of it Boat's. Around 12 to 13
-minutes we saw both: three times another machine, once the same one. On another machine your files, the vault session and the Rex session with its name are there.
-Programs that were running are not, and `/tmp` is empty. A sandbox that fell asleep by itself and that
-you come back to an hour later comes back this second way.
+minutes we saw both: three times another machine, once the same one. On another machine your files, the
+vault session and the Rex session with its name are there. Programs that were running are not, and `/tmp`
+is empty. A sandbox that fell asleep by itself and that you come back to an hour later comes back this
+second way.
 
 A connection never wakes a sandbox by accident: ssh to a sleeping session is refused in a quarter of a second
 with `api-fix is asleep`. Only `wake` and the palette's **Open** wake it.
@@ -327,7 +328,11 @@ side was run on a new account, and on a new vault of an account in production.
   6.7 KB where it was 8.9), the setup does its system work in one root shell, and the sandbox's own call to
   Boat no longer looks for an update of `boat` first (it answered after 0.3 seconds where it took 1.2).
   Taking turns five times, `new` was no slower for them and perhaps a little faster: in Tokyo 3.7 to 5.2
-  seconds with them and 3.9 to 7.2 without.
+  seconds with them and 3.9 to 7.2 without. Then Rex's sessions were looked at while the vault connects,
+  not after it: the last step of a new session, from the vault connected to the Rex session made, took 62
+  to 76 ms in three sessions, where it took 134 to 563 in six without. A `wake` that gives a sandbox a new
+  vault session kept its Rex session, and replaced one whose last tab was closed, whose new shell reached
+  the vault (200).
 - `new`, `list`, `wake`, `sleep`, `delete`, `doctor`, the installer (twice in a row) and plain ssh.
 - The installer and the uninstaller against pretend home folders ([`test/install.sh`](test/install.sh)), on
   macOS 26, Ubuntu, Debian and Alpine, on 26 December: both files come back byte for byte, also when a last

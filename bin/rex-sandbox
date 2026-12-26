@@ -184,6 +184,19 @@ hand_over() { # name id dir
   rm -f "$dir/session.json"
   [ -n "$ct" ] || { HAND_WHY="could not encrypt the session token for the sandbox"; return 1; }
   at_once provider_run "$id" 90 "export PATH=\$HOME/.local/bin:\$PATH; C=\$HOME/.config/rex-sandbox
+# Rex's sessions are looked at while the vault connects (below), as soon as Rex is there: a session whose
+# last tab was closed stays listed with no tab, and is cleared. How many are left goes in a file.
+rm -f \$C/rex-sessions-left
+(
+  until [ -f \$C/rex-ready ] || [ -f \$C/setup-ok ] || [ -f \$C/setup-failed ]; do sleep 0.03; done
+  [ -f \$C/setup-failed ] && exit
+  n=0
+  for s in \$(rex ls --json 2>/dev/null | jq -r '.sessions // [] | .[].session_id'); do
+    if [ \"\$(rex window ls -s \"\$s\" 2>/dev/null | tail -n +2 | wc -l)\" -gt 0 ]; then n=\$((n + 1)); else rex kill \"\$s\" >/dev/null 2>&1; fi
+  done
+  echo \$n >\$C/rex-sessions-left
+) >/dev/null 2>&1 &
+look=\$!
 # OneCLI is the first of the two tools to be there. The vault connects while Rex is still being installed.
 until [ -f \$C/onecli-ready ] || [ -f \$C/setup-failed ]; do sleep 0.03; done
 [ -f \$C/setup-failed ] && { cat \$C/setup-failed; exit 3; }
@@ -192,16 +205,14 @@ echo $ct | base64 -d | openssl pkeyutl -decrypt -inkey \$C/box.pem -pkeyopt rsa_
 rc=\$?; rm -f \$C/box.pem
 [ \$rc = 0 ] || { echo 'the vault refused the session'; exit 4; }
 rm -f \$C/vault-closed
-# Rex is there before the setup's last answer is. The Rex session opens meanwhile.
-until [ -f \$C/rex-ready ] || [ -f \$C/setup-ok ] || [ -f \$C/setup-failed ]; do sleep 0.03; done
+# A Rex session is opened only now, so that its first shell has the vault.
+wait \$look
 [ -f \$C/setup-failed ] && { cat \$C/setup-failed; exit 3; }
-# A session whose last tab was closed stays listed with no tab. Clear those, then open one if none is left.
-n=0
-for s in \$(rex ls --json 2>/dev/null | jq -r '.sessions // [] | .[].session_id'); do
-  if [ \"\$(rex window ls -s \"\$s\" 2>/dev/null | tail -n +2 | wc -l)\" -gt 0 ]; then n=\$((n + 1)); else rex kill \"\$s\" >/dev/null 2>&1; fi
-done
+n=\$(cat \$C/rex-sessions-left 2>/dev/null)
+rm -f \$C/rex-sessions-left
 # Rex's server was started a moment ago and may not be listening yet, hence the tries.
-if [ \$n = 0 ]; then
+if [ \"\${n:-0}\" = 0 ]; then
+  n=0
   for i in 1 2 3 4 5 6 7 8 9 10 11 12; do
     rex new $name >/dev/null 2>&1 && { n=1; break; }
     sleep 0.25
