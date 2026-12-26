@@ -5,13 +5,13 @@ your [OneCLI](https://onecli.sh) vault and hold none of your keys.
 
 You pick **Sandbox: New Session** in Rex. A few seconds later you are in a terminal on a fresh machine, where
 `gh`, `curl` and your coding agent can call the services in your vault. Leave it alone and the sandbox goes to
-sleep. Come back and it wakes up where you left it.
+sleep. Come back and it wakes up with your files as you left them.
 
 | | |
 |---|---|
-| A new session | 4 to 10 seconds, measured over twenty-five runs. Most took 6 to 8 |
-| Rex connecting to it | one ssh connection. 6 seconds from a Mac a third of a second away from the sandbox |
-| Waking a sleeping session | about 4 seconds |
+| A new session | 2 to 5 seconds over seven runs: about 4 with the sandbox in Tokyo, about 2 with it in Europe |
+| Rex connecting to it | one ssh connection. 4 seconds from a Mac a third of a second away from the sandbox, 1 second when it is near |
+| Waking a sleeping session | about 2 seconds within a few minutes of falling asleep. Later on 9 to 18 seconds, on another machine (see [Sleeping and waking](#sleeping-and-waking)) |
 | A sleeping session costs | no machine time at Boat. Its disk is kept |
 | Keys inside the sandbox | none of yours. One OneCLI session token, for this sandbox only |
 
@@ -31,7 +31,8 @@ be added (see [Another provider](#another-provider)).
 - The `onecli` command, signed in, with a vault: `curl -fsSL https://onecli.sh/cli/install | sh`, then
   `onecli login`. Tested with OneCLI 3.27. Mind the `/cli/`: the line without it installs OneCLI's
   self-hosted server, not the command.
-- `jq`. The rest is on a Mac and on most Linux machines already: `bash`, `ssh`, `nc`, `openssl`, `perl`.
+- `jq`. The rest is on a Mac and on most Linux machines already: `bash`, `ssh`, `nc`, `openssl`, `perl`,
+  `tar`, `gzip`. With `curl` there too, a new session starts up to half a second sooner.
 
 ## Install
 
@@ -99,11 +100,19 @@ A small watcher runs inside each sandbox. It looks every 20 seconds.
 - **Busy.** A terminal had input or output in the last 40 seconds, or the programs in your Rex session used
   more than 5% of a CPU. The sandbox stays on.
 - **Idle for 15 minutes.** The sandbox stops. Your files, your Rex session and the vault session are kept.
-  `wake` brings it back in about 4 seconds, programs still running.
 - **Closed for 10 minutes.** You closed the Rex session (its last tab). The watcher ends the vault session,
   then stops the sandbox. If you wake it later it gets a new vault session and a new Rex session.
 
-A connection never wakes a sandbox by accident: ssh to a sleeping session is refused in a third of a second
+**How a sandbox comes back depends on how long it slept.** That is Boat's doing, and these are the times
+we saw, not a promise of Boat's. Woken within a few minutes (4, 6 and 8 minutes in our tests), it is the
+same machine as before: `wake` takes about 2 seconds and programs carry on where they stopped. After half
+an hour and more (31, 32, 37 and 70 minutes) Boat brought it back on another machine, one that was already
+running, and gave it your disk: `wake` took 9 to 18 seconds, nearly all of it Boat's. Around 12 to 13
+minutes we saw both: three times another machine, once the same one. On another machine your files, the vault session and the Rex session with its name are there.
+Programs that were running are not, and `/tmp` is empty. A sandbox that fell asleep by itself and that
+you come back to an hour later comes back this second way.
+
+A connection never wakes a sandbox by accident: ssh to a sleeping session is refused in a quarter of a second
 with `api-fix is asleep`. Only `wake` and the palette's **Open** wake it.
 
 `wake` also mends the vault access. A vault session can end from the OneCLI side: you end it in your
@@ -155,10 +164,11 @@ require("rex_sandbox").setup{
 
 Put a script at `~/.config/rex-sandbox/custom.sh` and it runs in every new sandbox, as the sandbox's user
 (`sudo` works). It runs beside the rest of the setup, so the session does not wait for it.
-[`examples/custom.sh`](examples/custom.sh) installs a coding agent: the session was ready after 7 seconds and
-the agent 7 seconds after that.
+[`examples/custom.sh`](examples/custom.sh) installs a coding agent: the session was ready after 4.5 seconds
+and the agent 5 to 6 seconds after that.
 
-Never put a key in that script. It travels through your sandbox provider. Keys belong in the vault.
+Never put a key in that script. It travels through your sandbox provider. Keys belong in the vault. The
+script may be 64 KB at the most, because it travels inside one command. Let it download what is larger.
 
 A plain Boat sandbox already has `git`, `gh`, `node`, `pnpm`, `python3`, `uv`, `docker`, `claude`, `codex`
 and `opencode`.
@@ -187,10 +197,11 @@ sequenceDiagram
     participant Boat
     participant Box as The sandbox
     participant Vault as OneCLI
-    You->>Boat: make a sandbox (carries your SSH key and a setup script)
+    You->>Boat: make a sandbox
     You->>Vault: start a session (beside the create, so it costs no time)
-    Boat->>Box: start
-    Box->>Box: install Rex and OneCLI, make a one-time key (about 1 second, side by side)
+    You->>Box: the first command, sent the moment the sandbox has an id: your SSH key and the setup script
+    Box->>You: its SSH host key and a one-time key
+    Box->>Box: install Rex and OneCLI (about 1 second, side by side)
     You->>Box: the session token, encrypted to that one-time key
     Box->>Vault: connect
     You->>Box: Rex connects over ssh
@@ -216,7 +227,21 @@ sequenceDiagram
   `ssh://api-fix.rex-sandbox/run/user/1000/rex/server.sock`, the path read from the sandbox. With the
   plain `ssh://api-fix.rex-sandbox`, Rex first asks the sandbox for that path over an ssh connection of its
   own and then opens a second one. From a Mac a third of a second away that first connection took 10.9
-  seconds, and the `rex` command gives up after 10. With the path it took 5.5 seconds, first try.
+  seconds, and the `rex` command gives up after 10. With the path it is one connection: 4 seconds now.
+- **Small packets are sent at once, on both sides.** A terminal sends a few bytes at a time. Left as they
+  come, your computer and the sandbox each hold such a packet back until the one before it is answered,
+  so a key typed while the last one is still on its way comes back a round trip late, and ssh's sign-in
+  waits at several of its steps. On your computer ssh's bytes are therefore carried by a small relay
+  ([`bin/rex-sandbox-relay`](bin/rex-sandbox-relay), where `nc` was, and `nc` still when there is no
+  `perl`). In the sandbox the setup turns the same switch on for sshd (`NoDelay=yes` on `ssh.socket`), and
+  lets a connection keep its sending speed across a quiet moment (`net.ipv4.tcp_slow_start_after_idle = 0`,
+  in `/etc/sysctl.d/90-rex-sandbox.conf`). These are the two system settings it changes. A long sleep
+  undoes both, because the sandbox comes back on a machine that was started before it had this disk, so
+  every `wake` puts them into effect again, once per start of the machine. After two such wakes a typed key
+  came back after one round trip again (264 to 307 ms), where it took about 400 and up to 570 with the
+  settings lost. To a sandbox 285 ms away, a typed key came back after 285 ms
+  where it took up to 530, the sign-in took 2.7 seconds where it took 3.7, and a screen drawn after a pause
+  arrived in under 0.4 seconds where it took 0.6.
 - **What is on your computer:** `~/.config/rex-sandbox`, with one small file per session, an SSH key used
   for sandboxes only, and the ssh entries. No token is stored there.
 
@@ -230,11 +255,14 @@ sequenceDiagram
   something knocking on a stopping sandbox's ssh port every few seconds, the stop took 2 to 5 minutes in our
   tests. That is why rex-sandbox never lets a connection through to a sandbox Boat does not call awake.
 - **Where sandboxes run is Boat's choice.** `boat new` has no region setting. In our tests sandboxes landed
-  in France and in Tokyo. From a computer in Israel the ones in Tokyo were a third of a second away for
-  every round trip: opening an ssh connection took 4.3 seconds, against 0.3 to 1.8 seconds from a machine in
-  Boat's own data centres. Rex connecting to a session took 5.5 to 6 seconds from there, and so did every
-  `rex -S api-fix …` command typed in a shell, because each one opens a connection of its own. Typing
-  feels that distance too.
+  in Tokyo and in Europe (France, the Netherlands, Poland, Germany, Lithuania). From a computer in Israel
+  the ones in Tokyo were a third of a second away for every round trip, the ones in Europe 65 to 85 ms.
+  Every step of a connection is a round trip, so the distance decides most of what you feel: opening an ssh
+  connection took 2.5 to 3 seconds to Tokyo and 0.7 to Amsterdam, Rex connecting to a session 3.5 to 4.2
+  seconds and 1 second, and so did every `rex -S api-fix …` command typed in a shell, because each one
+  opens a connection of its own. A typed key comes back after one round trip. On the day we measured, the
+  size seemed to decide the place: of some fifty `small` sandboxes about five in six landed in Tokyo, 4 of
+  4 `large` ones in Europe, and of 5 `default` ones 2 in Tokyo and 3 in Europe. Boat promises none of this.
 - **`boat` inside a session.** A session's shell sends its web traffic through the vault, and the `boat`
   command does not accept that. Inside a session, run it as `env -u HTTPS_PROXY -u https_proxy boat …`.
   The sign-in it uses there reaches only that one sandbox.
@@ -281,10 +309,35 @@ side was run on a new account, and on a new vault of an account in production.
   asks Boat where the sandbox is (5.6 seconds). A session made with `--idle 5` was asleep 5 minutes after
   its last terminal output, ssh to it was refused in 0.4 seconds, **Open** woke it in 4.2, and Rex connected
   again.
+- **Made faster, each step measured before and after** (26 December, from a Mac 280 ms away from Tokyo).
+  The version before and the version after took turns: `new` four times each (4.4 to 7.9 seconds before,
+  3.0 to 4.6 after) with Rex's first connection and an ssh sign-in after each, `wake` after a short sleep
+  three times each (3.1 to 3.8 seconds before, 1.8 to 2.3 after), twelve typed keys through a tunnel opened
+  the way Rex opens one, typing while 160 KB a second went each way, and a screen drawn after a pause. The
+  relay carried 10 MB up, down and both ways at once, whole, and 30 MB each way as fast as `nc` did. Then
+  the version installed on the Mac ran a session's life again: `new` from a shell and through the Rex
+  server's action (4.1 seconds each), Rex's first connection, ssh, a command typed into the session's
+  terminal with a call through the vault in it (200, and 401 direct), `sleep`, ssh refused, `wake` (2.2
+  seconds), **Open** on a sleeping session through the Rex server (1.7 seconds), a session made with
+  `--idle 1` asleep 87 seconds after it was made, and `delete`, with nothing left behind. A `new` with a
+  wrong size, a wrong vault, stopped right after the sandbox had an id, stopped while the vault was
+  connecting, and with a setup that fails: each removed what it had made. A custom setup of 62 KB arrived
+  whole and ran, and one of 80 KB was refused before anything was made. A second round the same day kept
+  three smaller things: the sandbox's two scripts travel without their comment lines (the first command is
+  6.7 KB where it was 8.9), the setup does its system work in one root shell, and the sandbox's own call to
+  Boat no longer looks for an update of `boat` first (it answered after 0.3 seconds where it took 1.2).
+  Taking turns five times, `new` was no slower for them and perhaps a little faster: in Tokyo 3.7 to 5.2
+  seconds with them and 3.9 to 7.2 without.
 - `new`, `list`, `wake`, `sleep`, `delete`, `doctor`, the installer (twice in a row) and plain ssh.
 - The installer and the uninstaller against pretend home folders ([`test/install.sh`](test/install.sh)), on
   macOS 26, Ubuntu, Debian and Alpine, on 26 December: both files come back byte for byte, also when a last
   line has no line end. The Rex of a Mac loaded the plugin from each place the installer can put it.
+- The relay against a service on the same computer ([`test/relay.sh`](test/relay.sh)), on macOS 26: 3 MB
+  there and back, keys one by one, each side closing first, and two wrong addresses.
+- The first command, built with a pretend `boat` ([`test/pack.sh`](test/pack.sh)): the two scripts as they
+  are sent still parse and keep every line that is not a comment and every here-document whole, a custom
+  setup arrives untouched, and the command stays under 7500 characters. Six copies broken on purpose were
+  each caught.
 - A call from inside a sandbox: 401 direct, 200 through the vault, with the vault's key added on the way.
   A host that is not in the vault: 200 through the vault.
 - Going idle and stopping, waking with the session intact, a busy terminal and a busy CPU keeping it awake.
@@ -318,6 +371,8 @@ ten small functions, listed at the top of the file. Write a file beside it with 
 ```sh
 sh test/check.sh                                                     # the plugin loads, with every option
 sh test/install.sh                                                   # the installer, in pretend home folders
+sh test/relay.sh                                                     # the relay, against a service on this computer
+sh test/pack.sh                                                      # the first command: what is sent, and its size
 rex do test/smoke.lua plugin=$PWD/rex_sandbox.lua action=list        # one action, prompts answered by flags
 shellcheck bin/rex-sandbox providers/*.sh sandbox/*.sh install.sh test/*.sh
 ```

@@ -111,10 +111,14 @@ write_session() { # name id onecli_session host port [at]. "at" is when the addr
 # started it was revoked or ran out). Then the sandbox makes a new one-time key, whose public half lands in
 # <dir>/box.pub. The file is empty when the vault session is still good. An answer that is neither (OneCLI
 # cannot be reached) counts as good: a wake must not fail because of it.
+# Every visit also runs rex-sandbox-net, which the setup left in the sandbox, when it has not run since the
+# machine started: after a long sleep the sandbox is on a machine where the setup's two network settings
+# are not in effect yet (sandbox/setup.sh says why). On a machine where it has run, this is one file check.
 learn_host_key() {
   local name=$1 id=$2 dir=${3:-} out key
   out=$(provider_run "$id" 30 'C=$HOME/.config/rex-sandbox
 cut -d" " -f1,2 /etc/ssh/ssh_host_ed25519_key.pub
+[ -e /run/rex-sandbox-net ] || sudo -n /usr/local/bin/rex-sandbox-net >/dev/null 2>&1
 if [ -n "'"${dir:+yes}"'" ]; then
   mkdir -p $HOME/.local/state/rex-sandbox
   echo $(($(date +%s) + 90)) >$HOME/.local/state/rex-sandbox/keep-awake
@@ -211,6 +215,20 @@ echo ok" >"$dir/reply" || { HAND_WHY="the sandbox could not be connected: $(tail
 
 # ---------------------------------------------------------------------------------------------------- new
 
+# One of the two sandbox scripts as it is sent: without its comment lines, which were two fifths of the
+# pack. The first command has to stay small. Over about 8.8 KB it took a quarter of a second longer to
+# reach a far sandbox, and with the comments it was at that line (measured; test/pack.sh holds the size).
+# A line that begins with # is left out, except the first line and the lines of a heredoc, which are
+# another file's words. Your own setup is never touched.
+lean() { # file
+  awk -v name="${1##*/}" '
+    NR == 1 { print; print "# Sent without its comment lines, to be small. The whole file: sandbox/" name " in rex-sandbox."; next }
+    tag != "" { print; if ($0 == tag) tag = ""; next }
+    /^[ \t]*#/ { next }
+    { print }
+    match($0, /<<-?[ \t]*.?[A-Za-z_][A-Za-z0-9_]*/) { tag = substr($0, RSTART, RLENGTH); gsub(/[^A-Za-z0-9_]/, "", tag) }' "$1"
+}
+
 # What a new sandbox needs from this computer, packed into <dir>/pack for the first command: your SSH key,
 # the setup script, the watcher and its settings, the note for Rex's service, and your own setup when you
 # have one. Files only, no folders, so unpacking never touches the permissions of a folder that is there.
@@ -220,7 +238,9 @@ pack_files() { # dir
     .config/systemd/user/rex.service.d/10-rex-sandbox-claim.conf)
   mkdir -p "$home/.ssh" "$home/$c" "$home/.config/systemd/user/rex.service.d" || return 1
   cp "$STATE/id_ed25519.pub" "$home/.ssh/authorized_keys" &&
-    cp "$ROOT/sandbox/setup.sh" "$ROOT/sandbox/rex-sandbox-watch" "$home/$c/" &&
+    lean "$ROOT/sandbox/setup.sh" >"$home/$c/setup.sh" &&
+    lean "$ROOT/sandbox/rex-sandbox-watch" >"$home/$c/rex-sandbox-watch" &&
+    chmod 755 "$home/$c/setup.sh" "$home/$c/rex-sandbox-watch" &&
     cp "$ROOT/sandbox/rex-claim.conf" "$home/.config/systemd/user/rex.service.d/10-rex-sandbox-claim.conf" || return 1
   printf 'IDLE_AFTER=%s\nCLOSE_AFTER=%s\nEVERY=20\nTTL=%s\n' \
     $((IDLE_MINUTES * 60)) $((CLOSE_MINUTES * 60)) "${REX_SANDBOX_TTL:-1800}" >"$home/$c/watch.env"
@@ -709,6 +729,9 @@ cmd_doctor() {
 }
 
 # --------------------------------------------------------------------------------------------------- main
+
+# A test that reads this file with "source" gets the functions above and stops here.
+[ "${BASH_SOURCE[0]}" = "$0" ] || return 0
 
 cmd=${1:-help}
 [ $# -gt 0 ] && shift

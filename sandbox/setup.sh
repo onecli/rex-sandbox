@@ -6,8 +6,8 @@
 #   OneCLI           the current release, one direct download, checked against its published checksum
 #   Rex              the current stable archive into ~/.local/bin, checked against its published checksum
 #   the sandbox's id asked from Boat with the sandbox's own sign-in, which the idle watcher needs
-#   the system       the idle watcher, sshd's socket set to send small packets at once, and connections
-#                    that keep their speed after a quiet moment
+#   the system       the idle watcher, and two network settings: sshd's socket sends small packets at once,
+#                    and connections keep their speed after a quiet moment
 #   custom.sh        your own setup, when you have one. The session does not wait for it.
 #
 # It ends by writing one of two files in ~/.config/rex-sandbox: setup-ok, or setup-failed with the reasons.
@@ -53,24 +53,56 @@ known() { [ -f "$C/current" ] && awk -v k="$1" '$1 == k { $1 = ""; sub(/^ /, "")
 # starts, so never for a tunnel, which is how Rex connects, and not during the sign-in. Left off, a key
 # that is typed while the answer to the one before is still on its way comes back a round trip late, and
 # the sign-in waits a round trip more at two of its steps. (The other half is the relay in bin/rex-sandbox.)
-# The socket is opened again for it. Connections that are open stay open. It is done before setup-ok, so
-# the first connection from your computer already has it.
 #
 # And a connection that was quiet for a moment keeps its sending speed (tcp_slow_start_after_idle off).
 # Linux otherwise starts slowly again after less than a second of silence, so the screen that is drawn
-# after you stopped to read takes a round trip longer to arrive. The file makes it hold after a sleep.
+# after you stopped to read takes a round trip longer to arrive.
+#
+# The two settings are files. A small program, rex-sandbox-net, puts them into effect: the socket is opened
+# again (connections that are open stay open) and the kernel reads its file. It does so once per start of
+# the machine. Here that is before setup-ok, so the first connection from your computer already has both.
+# It has to be done again after a long sleep: Boat then starts the sandbox on a machine that was running
+# before it was given this disk, with sshd's socket already open and the kernel's settings already read
+# (seen live: the socket's unit said NoDelay, and a typed key still came back late). So rex-sandbox runs
+# the program each time it visits the sandbox (learn_host_key in bin/rex-sandbox). /run is empty after
+# every start, and the file the program leaves there says "done for this start".
+#
+# The job's root work is done in one root shell. Each `sudo` costs about a hundredth of a second of a
+# core, and in the setup's first half second the sandbox's cores are what everything waits for.
 (
-  printf 'net.ipv4.tcp_slow_start_after_idle = 0\n' | sudo tee /etc/sysctl.d/90-rex-sandbox.conf >/dev/null &&
-    sudo sysctl -q -p /etc/sysctl.d/90-rex-sandbox.conf
-  if [ -f "$C/rex-sandbox-watch" ]; then
-    sudo install -m 755 "$C/rex-sandbox-watch" /usr/local/bin/rex-sandbox-watch
-    sudo tee /etc/systemd/system/rex-sandbox-watch.service >/dev/null <<UNIT
+  sudo bash -s "$C" "$B" "$(id -un)" "$(id -u)" "$HOME" <<'ROOT'
+C=$1 B=$2 user=$3 uid=$4 home=$5
+printf 'net.ipv4.tcp_slow_start_after_idle = 0\n' >/etc/sysctl.d/90-rex-sandbox.conf
+if systemctl is-active --quiet ssh.socket; then
+  mkdir -p /etc/systemd/system/ssh.socket.d
+  printf '[Socket]\nNoDelay=yes\n' >/etc/systemd/system/ssh.socket.d/10-rex-sandbox.conf
+fi
+cat >/usr/local/bin/rex-sandbox-net <<'NET'
+#!/bin/sh
+# Puts rex-sandbox's two network settings into effect, once per start of the machine. Run as root.
+# What they are and why is told in rex-sandbox's setup script, sandbox/setup.sh.
+[ -e /run/rex-sandbox-net ] && exit 0
+systemctl daemon-reload
+sysctl -q -p /etc/sysctl.d/90-rex-sandbox.conf
+# sshd's socket is opened again, and systemd starts sshd again with it. Refused (systemd refuses a sixth
+# start within ten seconds), the socket would stay closed and the sandbox would have no way in. So the
+# refusal is then cleared, for the socket and for sshd, and the socket is started by name. Should that
+# fail too, no done-file is left and this program runs again at the next visit.
+if systemctl is-active --quiet ssh.socket; then
+  systemctl restart ssh.socket || { systemctl reset-failed ssh.socket ssh.service; systemctl start ssh.socket; } || exit 1
+fi
+: >/run/rex-sandbox-net
+NET
+chmod 755 /usr/local/bin/rex-sandbox-net
+if [ -f "$C/rex-sandbox-watch" ]; then
+  install -m 755 "$C/rex-sandbox-watch" /usr/local/bin/rex-sandbox-watch
+  cat >/etc/systemd/system/rex-sandbox-watch.service <<UNIT
 [Unit]
 Description=Stops this sandbox when its Rex session is idle
 After=network-online.target
 [Service]
-User=$(id -un)
-Environment=HOME=$HOME XDG_RUNTIME_DIR=/run/user/$(id -u) PATH=$B:/usr/local/bin:/usr/bin:/bin
+User=$user
+Environment=HOME=$home XDG_RUNTIME_DIR=/run/user/$uid PATH=$B:/usr/local/bin:/usr/bin:/bin
 EnvironmentFile=-$C/watch.env
 ExecStart=/usr/local/bin/rex-sandbox-watch
 Restart=always
@@ -78,18 +110,13 @@ RestartSec=5
 [Install]
 WantedBy=multi-user.target
 UNIT
-  fi
-  nodelay=""
-  if systemctl is-active --quiet ssh.socket && [ "$(systemctl show ssh.socket -p NoDelay --value)" != yes ]; then
-    sudo mkdir -p /etc/systemd/system/ssh.socket.d
-    printf '[Socket]\nNoDelay=yes\n' | sudo tee /etc/systemd/system/ssh.socket.d/10-rex-sandbox.conf >/dev/null
-    nodelay=1
-  fi
-  # One reading of systemd's files brings in the watcher and the socket's setting.
-  sudo systemctl --no-reload enable rex-sandbox-watch >/dev/null 2>&1
-  sudo systemctl daemon-reload
-  [ -n "$nodelay" ] && sudo systemctl restart ssh.socket
-  sudo systemctl restart rex-sandbox-watch >/dev/null 2>&1
+  systemctl --no-reload enable rex-sandbox-watch >/dev/null 2>&1
+fi
+# One reading of systemd's files, by rex-sandbox-net, brings in the watcher and the socket's setting.
+rm -f /run/rex-sandbox-net
+/usr/local/bin/rex-sandbox-net
+systemctl restart rex-sandbox-watch >/dev/null 2>&1
+ROOT
   echo "system $(now)"
 ) &
 TOOLS="$TOOLS $!"
@@ -132,9 +159,11 @@ TOOLS="$TOOLS $!"
 
 # The sandbox's own id, asked with the sandbox's own Boat sign-in. Without that sign-in the watcher could
 # never stop this sandbox, so the session is refused now instead of running up a bill later.
+# boat is told not to look for an update of itself first. In a new sandbox that made this call take 1.2
+# seconds where it takes 0.3, and it was then the last of the setup's jobs to end.
 (
   for _ in 1 2 3 4; do
-    id=$(boat list --json 2>/dev/null | jq -r '(.sandboxes // [])[0].id // empty')
+    id=$(BOAT_NO_UPDATE=1 boat list --json 2>/dev/null | jq -r '(.sandboxes // [])[0].id // empty')
     [ -n "$id" ] && break
     sleep 0.5
   done
@@ -154,6 +183,7 @@ if [ -z "$WHY" ]; then
   touch "$C/setup-ok"
 else
   echo "tools-failed $(now)"
-  echo "$WHY" >"$C/setup-failed"
+  # What curl said, when a download is what failed (a refusal by the server, for one).
+  echo "$WHY$(grep '^curl: ' /tmp/rex-sandbox-setup.log | sort -u | head -3 | tr '\n' ' ')" >"$C/setup-failed"
 fi
 wait
