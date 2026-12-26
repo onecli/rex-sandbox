@@ -9,7 +9,8 @@ sleep. Come back and it wakes up where you left it.
 
 | | |
 |---|---|
-| A new session | 4 to 10 seconds, measured over twenty-one runs. Most took 6 to 8 |
+| A new session | 4 to 10 seconds, measured over twenty-four runs. Most took 6 to 8 |
+| Rex connecting to it | one ssh connection. 6 seconds from a Mac a third of a second away from the sandbox |
 | Waking a sleeping session | about 4 seconds |
 | A sleeping session costs | no machine time at Boat. Its disk is kept |
 | Keys inside the sandbox | none of yours. One OneCLI session token, for this sandbox only |
@@ -18,8 +19,9 @@ Sandboxes come from [Boat](https://boat.dev) today. The provider is one small fi
 be added (see [Another provider](#another-provider)).
 
 > **Status: new.** Every command and every action below was run live against Boat and OneCLI: from a Linux
-> machine in the role of your computer, set up from nothing by this README, and from a Mac's shell. It has
-> not been run yet with the Rex app on a Mac or on a phone. See [What was tested](#what-was-tested).
+> machine in the role of your computer, set up from nothing by this README, and installed on a Mac, through
+> that Mac's own Rex server with the Rex app running. Not seen yet: the palette inside the Rex app, the app's
+> window showing the sandbox, and a phone. See [What was tested](#what-was-tested).
 
 ## What you need
 
@@ -73,6 +75,15 @@ rex-sandbox doctor               # check the setup, and list leftovers
 ```
 
 `new`, `list` and `wake` take `--json`.
+
+A session is a Rex host with the session's name, so the `rex` command reaches it too:
+`rex -S api-fix ls`, `rex -S api-fix send -s api-fix 'make test'`.
+
+The actions can be run from a script: `rex do sandbox_new name=api-fix`, `rex do sandbox_list`. A script
+is not the app, so the last step, asking the app to show the session, needs the app's Remote Control
+setting, which is off unless you turned it on. Without it the session is made all the same, and Rex says
+that the app did not take the request. Rex's own description says an action picked inside the app needs
+no such setting. That is the part not seen yet (see [What was tested](#what-was-tested)).
 
 Inside a session nothing is special. The vault is already connected:
 
@@ -201,6 +212,11 @@ sequenceDiagram
 - **ssh checks the host key.** Each sandbox's host key is read through Boat's API, not on first connect, and
   ssh is strict about it. When a sandbox comes back at a new address after a long sleep, the address and key
   are looked up again.
+- **Rex is told where the sandbox's Rex server listens.** The session is added to your Rex hosts as
+  `ssh://api-fix.rex-sandbox/run/user/1000/rex/server.sock`, the path read from the sandbox. With the
+  plain `ssh://api-fix.rex-sandbox`, Rex first asks the sandbox for that path over an ssh connection of its
+  own and then opens a second one. From a Mac a third of a second away that first connection took 10.9
+  seconds, and the `rex` command gives up after 10. With the path it took 5.5 seconds, first try.
 - **What is on your computer:** `~/.config/rex-sandbox`, with one small file per session, an SSH key used
   for sandboxes only, and the ssh entries. No token is stored there.
 
@@ -216,7 +232,9 @@ sequenceDiagram
 - **Where sandboxes run is Boat's choice.** `boat new` has no region setting. In our tests sandboxes landed
   in France and in Tokyo. From a computer in Israel the ones in Tokyo were a third of a second away for
   every round trip: opening an ssh connection took 4.3 seconds, against 0.3 to 1.8 seconds from a machine in
-  Boat's own data centres. Typing feels that distance too.
+  Boat's own data centres. Rex connecting to a session took 5.5 to 6 seconds from there, and so did every
+  `rex -S api-fix …` command typed in a shell, because each one opens a connection of its own. Typing
+  feels that distance too.
 - **`boat` inside a session.** A session's shell sends its web traffic through the vault, and the `boat`
   command does not accept that. Inside a session, run it as `env -u HTTPS_PROXY -u https_proxy boat …`.
   The sign-in it uses there reaches only that one sandbox.
@@ -249,6 +267,13 @@ side was run on a new account, and on a new vault of an account in production.
 - **From a Mac's shell** (macOS 26, its own bash 3.2, 26 December), with the state in a scratch folder and
   no Rex: the first `new`, which made the Boat environment (9.5 seconds), two more (6 seconds), ssh, `sleep`,
   `wake` (3.5 seconds) and `delete`.
+- **Installed on a Mac, with the Rex app running** (26 December): the installer on the real home folder
+  (the ssh config kept every byte below the new first line), then the Mac's own Rex server, which the app
+  starts with a short `PATH`, ran the actions: `sandbox_new` in 6.3 seconds, `sandbox_open` on a sleeping
+  session in 4.1, `sandbox_list`. `ssh api-fix.rex-sandbox` worked through the Include line. The Mac's
+  `rex` command connected to a new session at the first try (5.5 seconds), typed a command into its
+  terminal and read the answer from its screen, with a call through the vault in it (200). After a sleep
+  and a wake a counting loop in that terminal carried on.
 - `new`, `list`, `wake`, `sleep`, `delete`, `doctor`, the installer (twice in a row) and plain ssh.
 - The installer and the uninstaller against pretend home folders ([`test/install.sh`](test/install.sh)), on
   macOS 26, Ubuntu, Debian and Alpine, on 26 December: both files come back byte for byte, also when a last
@@ -269,9 +294,10 @@ side was run on a new account, and on a new vault of an account in production.
 - All four plugin actions through the Rex server, and the session picker with scripted answers
   ([`test/smoke.lua`](test/smoke.lua)): open, sleep, delete, and cancelling at each question.
 
-Not tested yet: the Rex app on a Mac and on a phone showing and opening the sandbox host (the actions ask
-the app to connect, and the test machine had no app), and how a particular coding agent's idle screen looks
-to the watcher.
+Not tested yet: the palette inside the Rex app (its name box and its pickers), the app's window showing
+the sandbox after it connects, and a phone. The actions were run from a shell, and the app there had its
+Remote Control setting off, so it did not take the request to connect. Also not tested: how a particular
+coding agent's idle screen looks to the watcher.
 
 ## Another provider
 
