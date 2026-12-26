@@ -58,6 +58,9 @@ if [ "${1:-}" = "--uninstall" ]; then
     say ""
     say "$INIT still loads the plugin with a line of your own. Take it out, or Rex reports an error there:"
     grep -n 'require.*rex_sandbox' "$INIT" | sed 's/^/  line /'
+  elif command -v rex >/dev/null 2>&1; then
+    # Without this the running Rex server keeps offering the sandbox actions until it is restarted.
+    rex config reload >/dev/null 2>&1 || true
   fi
   exit 0
 fi
