@@ -23,9 +23,12 @@ be added (see [Another provider](#another-provider)).
 
 ## What you need
 
-- Rex, on the computer that runs your Rex server. Tested with Rex 1.0.1.
-- The `boat` command, signed in (`boat login`).
-- The `onecli` command, signed in (`onecli login`), with a vault. Tested with OneCLI 3.27.
+- [Rex](https://www.superlogical.com/rex), on the computer that runs your Rex server. On Linux:
+  `curl -fsSL https://pkgs.superlogical.com/rex/install.sh | sh`. Tested with Rex 1.0.1.
+- The `boat` command, signed in: `curl -fsSL https://boat.dev/install | sh`, then `boat login`.
+- The `onecli` command, signed in, with a vault: `curl -fsSL https://onecli.sh/cli/install | sh`, then
+  `onecli login`. Tested with OneCLI 3.27. Mind the `/cli/`: the line without it installs OneCLI's
+  self-hosted server, not the command.
 - `jq`. The rest is on a Mac and on most Linux machines already: `bash`, `ssh`, `nc`, `openssl`, `perl`.
 
 ## Install
@@ -41,8 +44,9 @@ No `sudo`. The installer:
   you moved Rex's config with `REX_CONFIG` or `XDG_CONFIG_HOME`, the installer follows,
 - adds one line at the top of `~/.ssh/config`: `Include ~/.config/rex-sandbox/ssh.d/*.conf`.
 
-It then runs `rex-sandbox doctor`, which says what is missing. Run it again any time. Run the installer again
-to update: nothing is added twice, and a line of your own that loads the plugin with options stays as it is.
+It then runs `rex-sandbox doctor`, which says what is missing. Run it again any time. To update, run
+`git -C rex-sandbox pull && sh rex-sandbox/install.sh`: nothing is added twice, and a line of your own that
+loads the plugin with options stays as it is.
 
 `sh install.sh --uninstall` takes the files and the two lines out again. Every other byte of your ssh config
 and your Rex config is left as it was, and so are your sessions.
@@ -63,7 +67,7 @@ rex-sandbox new api-fix          # make a session
 rex-sandbox list                 # your sessions: awake, asleep, busy or gone
 rex-sandbox wake api-fix         # wake it. Also mends a session that stopped connecting or lost its vault
 rex-sandbox sleep api-fix        # stop it now. Its disk is kept
-rex-sandbox delete api-fix       # end its vault access and delete the sandbox for good
+rex-sandbox delete api-fix --yes # end its vault access and delete the sandbox for good
 ssh api-fix.rex-sandbox          # plain ssh works too
 rex-sandbox doctor               # check the setup, and list leftovers
 ```
@@ -105,7 +109,12 @@ Set them in the plugin, as flags, as `REX_SANDBOX_*` variables, or as `KEY=value
 `~/.config/rex-sandbox/config`. A flag wins over a variable, a variable over the file.
 
 When your OneCLI account has more than one vault, set `vault` (a vault's name, slug or id). Without it `new`
-stops after 2 seconds and lists your vaults.
+stops after 1 to 3 seconds and lists your vaults.
+
+The plugin's options reach the palette's actions only. A `rex-sandbox` command typed in a shell reads its
+flags, the variables and the config file, so a vault you want everywhere belongs in the config file:
+`VAULT=work`. After you change the plugin line, run `rex config reload`: Rex does not read its config again
+by itself.
 
 ```lua
 require("rex_sandbox").setup{

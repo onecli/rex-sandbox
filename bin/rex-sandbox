@@ -510,7 +510,7 @@ EOF
 # ------------------------------------------------------------------------------------------------- doctor
 
 cmd_doctor() {
-  local bad=0 c msg known id nm
+  local bad=0 c msg known id nm n
   line() { printf '%-9s %s\n' "$1" "$2"; }
   for c in jq openssl ssh nc base64 perl; do
     if command -v "$c" >/dev/null 2>&1; then line ok "$c"; else line MISSING "$c"; bad=1; fi
@@ -519,6 +519,14 @@ cmd_doctor() {
   if command -v "$ONECLI" >/dev/null 2>&1; then
     if "$ONECLI" whoami >/dev/null 2>&1; then
       line ok "onecli, signed in ($("$ONECLI" version 2>/dev/null | jq -r '.version // empty' 2>/dev/null))"
+      # With several vaults and none named, OneCLI refuses to start a session, and so `new` stops.
+      if [ -z "$VAULT" ]; then
+        n=$("$ONECLI" vaults list --json 2>/dev/null | jq -r '(.data? // .) | if type == "array" then length else 0 end' 2>/dev/null | tail -1)
+        case "$n" in
+          '' | 0 | 1) ;;
+          *) line note "your OneCLI sign-in reaches $n vaults and none is named here. Add VAULT=<name> to $STATE/config, unless you saved a default with: onecli vaults use <name>" ;;
+        esac
+      fi
     else
       line PROBLEM "onecli is not signed in. Run: onecli login"
       bad=1

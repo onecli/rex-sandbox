@@ -28,6 +28,8 @@ export BOAT_NO_UPDATE=1
 # shellcheck disable=SC2034
 PROVIDER_USER=user
 BOAT_ENV_DEFAULT=rex-sandbox
+# Said when Boat refuses to make or change the environment, as it does for an API key that can do less.
+BOAT_ENV_HINT="With a Boat key that may not do that, make an environment yourself and name it in BOAT_ENVIRONMENT (README: A narrow Boat key)."
 
 _boat_state() {
   case "$1" in
@@ -50,11 +52,14 @@ _boat_environment() {
   if [ -f "$STATE/boat-environment" ]; then echo "$name"; return 0; fi
   have=$(boat env list --json 2>/dev/null | jq -r --arg n "$name" '.environments[]? | select(.name == $n) | .name')
   if [ -z "$have" ]; then
-    out=$(boat env new "$name" --json 2>&1) || { echo "could not make the Boat environment $name: $(printf '%s' "$out" | jq -r '.error // empty' 2>/dev/null | head -1)" >&2; return 1; }
+    out=$(boat env new "$name" --json 2>&1) || {
+      echo "could not make the Boat environment $name: $(printf '%s' "$out" | jq -r '.error // empty' 2>/dev/null | head -1) $BOAT_ENV_HINT" >&2
+      return 1
+    }
   fi
   out=$(boat env set "$name" --safe-for-third-parties false --github false --secrets false \
     --agents-credentials false --boat-credentials true --json 2>&1) ||
-    { echo "could not set up the Boat environment $name: $(printf '%s' "$out" | jq -r '.error // empty' 2>/dev/null | head -1)" >&2; return 1; }
+    { echo "could not set up the Boat environment $name: $(printf '%s' "$out" | jq -r '.error // empty' 2>/dev/null | head -1) $BOAT_ENV_HINT" >&2; return 1; }
   date -u +%Y-%m-%dT%H:%M:%SZ >"$STATE/boat-environment"
   echo "$name"
 }
