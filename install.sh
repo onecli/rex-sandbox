@@ -7,35 +7,58 @@
 # What it changes:
 #   ~/.local/share/rex-sandbox/      the program files
 #   ~/.local/bin/rex-sandbox         a link to the command
-#   ~/.config/rex/rex_sandbox.lua    the Rex plugin
+#   ~/.config/rex/rex_sandbox.lua    the Rex plugin, beside Rex's config file
 #   ~/.config/rex/init.lua           one line added: require("rex_sandbox").setup()
+#                                    (Rex's config file is where Rex itself looks: REX_CONFIG, or rex/init.lua
+#                                    under XDG_CONFIG_HOME, or the path above)
 #   ~/.ssh/config                    one line added at the top: Include ~/.config/rex-sandbox/ssh.d/*.conf
-# It is safe to run again: nothing is added twice.
+# It is safe to run again: nothing is added twice, and a line of your own that loads the plugin is left as it is.
+# Uninstalling takes out exactly the lines above and leaves every other byte of the two files as it was.
 set -eu
 
 REPO_TARBALL=${REX_SANDBOX_TARBALL:-https://github.com/onecli/rex-sandbox/archive/refs/heads/main.tar.gz}
 SHARE=${XDG_DATA_HOME:-$HOME/.local/share}/rex-sandbox
 BIN=$HOME/.local/bin
-REXDIR=$HOME/.config/rex
+INIT=${REX_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/rex/init.lua}
+REXDIR=$(dirname "$INIT")
 STATE=$HOME/.config/rex-sandbox
 REQUIRE='require("rex_sandbox").setup()'
 INCLUDE='Include ~/.config/rex-sandbox/ssh.d/*.conf'
 
 say() { printf '%s\n' "$*"; }
 
+# Does Rex's config load the plugin already? A line of your own with options counts. A comment does not.
+loads_plugin() { [ -f "$INIT" ] && grep -v '^[[:space:]]*--' "$INIT" | grep -q 'require.*rex_sandbox'; }
+
+# Takes one line of ours out of a file and leaves every other byte as it was, the missing line end of a last
+# line included.
+#   take_out <file> <the line> <1 when the empty line under it is ours too>
+take_out() {
+  [ -f "$1" ] || return 0
+  grep -q -x -F -e "$2" "$1" || return 0
+  ends=1
+  [ -z "$(tail -c 1 "$1")" ] || ends=0
+  OURS=$2 awk -v under="$3" -v ends="$ends" '
+    $0 == ENVIRON["OURS"] { gap = under; next }
+    gap == 1 && $0 == "" { gap = 0; next }
+    { gap = 0; printf "%s%s", sep, $0; sep = "\n"; any = 1 }
+    END { if (any && ends == 1) printf "\n" }' "$1" >"$1.rex-sandbox.tmp"
+  cat "$1.rex-sandbox.tmp" >"$1"
+  rm -f "$1.rex-sandbox.tmp"
+}
+
 if [ "${1:-}" = "--uninstall" ]; then
   rm -f "$BIN/rex-sandbox" "$REXDIR/rex_sandbox.lua"
   rm -rf "${SHARE:?}"
-  for f in "$REXDIR/init.lua" "$HOME/.ssh/config"; do
-    [ -f "$f" ] || continue
-    grep -q -F -e "$REQUIRE" -e "$INCLUDE" "$f" || continue
-    # The file without our line, and without the empty lines that line left at the top.
-    grep -v -F -e "$REQUIRE" -e "$INCLUDE" "$f" | awk 'NF { seen = 1 } seen' >"$f.rex-sandbox.tmp" || true
-    cat "$f.rex-sandbox.tmp" >"$f"
-    rm -f "$f.rex-sandbox.tmp"
-  done
+  take_out "$INIT" "$REQUIRE" 0
+  take_out "$HOME/.ssh/config" "$INCLUDE" 1
   say "rex-sandbox is removed. Your sessions and settings are still in $STATE."
   say "Delete each sandbox first if you no longer want it: it keeps its disk at your provider."
+  if loads_plugin; then
+    say ""
+    say "$INIT still loads the plugin with a line of your own. Take it out, or Rex reports an error there:"
+    grep -n 'require.*rex_sandbox' "$INIT" | sed 's/^/  line /'
+  fi
   exit 0
 fi
 
@@ -61,8 +84,12 @@ chmod +x "$SHARE/bin/rex-sandbox" "$SHARE/sandbox/setup.sh" "$SHARE/sandbox/rex-
 ln -sf "$SHARE/bin/rex-sandbox" "$BIN/rex-sandbox"
 cp "$src/rex_sandbox.lua" "$REXDIR/rex_sandbox.lua"
 
-touch "$REXDIR/init.lua"
-grep -q -F "$REQUIRE" "$REXDIR/init.lua" || printf '%s\n' "$REQUIRE" >>"$REXDIR/init.lua"
+# Our line goes on a line of its own. A last line with no line end would otherwise get it glued on, so the
+# file keeps its own way of ending: with a line end, or without one.
+touch "$INIT"
+if ! loads_plugin; then
+  if [ -z "$(tail -c 1 "$INIT")" ]; then printf '%s\n' "$REQUIRE" >>"$INIT"; else printf '\n%s' "$REQUIRE" >>"$INIT"; fi
+fi
 
 # The Include line goes first: ssh applies a line only from where it stands, and a line under a Host block
 # would count for that host alone.

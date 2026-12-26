@@ -37,11 +37,15 @@ git clone https://github.com/onecli/rex-sandbox && sh rex-sandbox/install.sh
 No `sudo`. The installer:
 
 - copies the program to `~/.local/share/rex-sandbox` and links `~/.local/bin/rex-sandbox`,
-- puts the plugin in `~/.config/rex/rex_sandbox.lua` and adds one line to `~/.config/rex/init.lua`,
+- puts the plugin beside Rex's config file, `~/.config/rex/init.lua`, and adds one line to that file. If
+  you moved Rex's config with `REX_CONFIG` or `XDG_CONFIG_HOME`, the installer follows,
 - adds one line at the top of `~/.ssh/config`: `Include ~/.config/rex-sandbox/ssh.d/*.conf`.
 
-It then runs `rex-sandbox doctor`, which says what is missing. Run it again any time. `sh install.sh --uninstall`
-takes all of it out again and leaves your sessions alone.
+It then runs `rex-sandbox doctor`, which says what is missing. Run it again any time. Run the installer again
+to update: nothing is added twice, and a line of your own that loads the plugin with options stays as it is.
+
+`sh install.sh --uninstall` takes the files and the two lines out again. Every other byte of your ssh config
+and your Rex config is left as it was, and so are your sessions.
 
 ## Use
 
@@ -226,6 +230,9 @@ Run live on 25 December 2026, against Boat and OneCLI, with Rex 1.0.1 and OneCLI
 run twice: on a new account, and on a new vault of an account in production.
 
 - `new`, `list`, `wake`, `sleep`, `delete`, `doctor`, the installer (twice in a row) and plain ssh.
+- The installer and the uninstaller against pretend home folders ([`test/install.sh`](test/install.sh)), on
+  macOS 26, Ubuntu, Debian and Alpine, on 26 December: both files come back byte for byte, also when a last
+  line has no line end. The Rex of a Mac loaded the plugin from each place the installer can put it.
 - A call from inside a sandbox: 401 direct, 200 through the vault, with the vault's key added on the way.
   A host that is not in the vault: 200 through the vault.
 - Going idle and stopping, waking with the session intact, a busy terminal and a busy CPU keeping it awake.
@@ -257,8 +264,9 @@ ten small functions, listed at the top of the file. Write a file beside it with 
 
 ```sh
 sh test/check.sh                                                     # the plugin loads, with every option
+sh test/install.sh                                                   # the installer, in pretend home folders
 rex do test/smoke.lua plugin=$PWD/rex_sandbox.lua action=list        # one action, prompts answered by flags
-shellcheck bin/rex-sandbox providers/*.sh sandbox/*.sh install.sh
+shellcheck bin/rex-sandbox providers/*.sh sandbox/*.sh install.sh test/*.sh
 ```
 
 MIT licence.
