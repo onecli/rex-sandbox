@@ -1,0 +1,90 @@
+#!/usr/bin/perl
+# rex-sandbox-relay <host> <port>: carries ssh's bytes to a sandbox and back. It is what "rex-sandbox
+# connect" ends in, where nc used to be, for one reason: it sends every small packet at once (TCP_NODELAY),
+# and nc cannot be told to. A key you type then never waits for the answer to the key before it, and ssh's
+# sign-in has fewer waits. The sandbox's side is set the same way (sandbox/setup.sh). It takes both.
+#
+# Neither direction waits for the other: a large upload does not hold back what comes down.
+# A perl too old to look a name up this way (before 5.14) hands over to nc.
+use strict;
+use warnings;
+
+BEGIN {
+  eval {
+    require Socket;
+    Socket->import(qw(getaddrinfo SOCK_STREAM IPPROTO_TCP TCP_NODELAY SHUT_WR));
+    require Fcntl;
+    Fcntl->import(qw(F_GETFL F_SETFL O_NONBLOCK));
+    require Errno;
+    1;
+  } or exec "nc", @ARGV;
+}
+
+my ($host, $port) = @ARGV;
+defined $port or die "usage: rex-sandbox-relay <host> <port>\n";
+my ($err, @found) = getaddrinfo($host, $port, { socktype => SOCK_STREAM });
+die "rex-sandbox: cannot find $host: $err\n" if $err;
+my $box;
+for my $a (@found) {
+  socket(my $try, $a->{family}, $a->{socktype}, $a->{protocol}) or next;
+  if (connect($try, $a->{addr})) { $box = $try; last }
+}
+$box or die "rex-sandbox: cannot reach $host port $port: $!\n";
+setsockopt($box, IPPROTO_TCP, TCP_NODELAY, 1);
+binmode $_ for \*STDIN, \*STDOUT, $box;
+$SIG{PIPE} = "IGNORE";
+# Neither side may make a write wait. What ssh reads from is given back as it was when this ends, so that
+# a relay started by hand leaves the terminal as it found it.
+my $was = fcntl(STDOUT, F_GETFL, 0);
+END { fcntl(STDOUT, F_SETFL, $was) if defined $was }
+for my $fh ($box, \*STDOUT) {
+  my $flags = fcntl($fh, F_GETFL, 0);
+  fcntl($fh, F_SETFL, $flags | O_NONBLOCK) if defined $flags;
+}
+
+my ($up, $down) = ("", "");    # bytes on their way to the sandbox, and on their way to ssh
+my ($ssh_open, $box_open, $told) = (1, 1, 0);
+my $FULL = 1 << 20;            # with this much waiting for one side, stop reading for it
+my ($in, $out, $net) = (0, 1, fileno($box));
+
+# A write that cannot go out now, or was cut short by a signal, is tried again later. Any other failure ends it.
+sub again { $!{EAGAIN} || $!{EWOULDBLOCK} || $!{EINTR} }
+
+while (1) {
+  exit 0 if !$box_open && !length $down;
+  my ($r, $w) = ("", "");
+  vec($r, $in, 1) = 1 if $ssh_open && length($up) < $FULL;
+  vec($r, $net, 1) = 1 if $box_open && length($down) < $FULL;
+  vec($w, $net, 1) = 1 if length $up;
+  vec($w, $out, 1) = 1 if length $down;
+  # When ssh has closed its side, the sandbox closes too. Do not wait for that for ever.
+  my $n = select($r, $w, undef, $ssh_open ? undef : 10);
+  exit 0 if !$ssh_open && defined $n && $n == 0;
+  next unless $n && $n > 0;
+
+  if (vec($r, $in, 1)) {
+    my $got = sysread(STDIN, $up, 65536, length $up);
+    if (!defined $got) { $ssh_open = 0 unless again() }
+    elsif ($got == 0) { $ssh_open = 0 }
+  }
+  if (vec($r, $net, 1)) {
+    my $got = sysread($box, $down, 65536, length $down);
+    if (!defined $got) { $box_open = 0 unless again() }
+    elsif ($got == 0) { $box_open = 0 }
+  }
+  if (length $up) {
+    my $sent = syswrite($box, $up);
+    if (defined $sent) { substr($up, 0, $sent, "") }
+    elsif (!again()) { exit 1 }
+  }
+  if (length $down) {
+    my $sent = syswrite(STDOUT, $down);
+    if (defined $sent) { substr($down, 0, $sent, "") }
+    elsif (!again()) { exit 1 }
+  }
+  # ssh is done and everything it said is sent: tell the sandbox, once.
+  if (!$ssh_open && !$told && !length $up) {
+    shutdown($box, SHUT_WR);
+    $told = 1;
+  }
+}

@@ -165,7 +165,7 @@ HAND_SID="" HAND_WHY=""
 hand_over() { # name id dir
   local name=$1 id=$2 dir=$3 api apienv="" ct
   HAND_SID="" HAND_WHY=""
-  wait "$VS_PID"
+  wait "$VS_PID" 2>/dev/null
   HAND_SID=$(jq -r '.id // empty' "$dir/session.json" 2>/dev/null)
   [ -n "$HAND_SID" ] || { HAND_WHY="OneCLI did not start a session: $(onecli_why "$dir/onecli.err")"; return 1; }
   # The API address is written into a script that runs in the sandbox, so it must look like an address.
@@ -180,27 +180,119 @@ hand_over() { # name id dir
   rm -f "$dir/session.json"
   [ -n "$ct" ] || { HAND_WHY="could not encrypt the session token for the sandbox"; return 1; }
   at_once provider_run "$id" 90 "export PATH=\$HOME/.local/bin:\$PATH; C=\$HOME/.config/rex-sandbox
-until [ -f \$C/setup-ok ] || [ -f \$C/setup-failed ]; do sleep 0.03; done
+# OneCLI is the first of the two tools to be there. The vault connects while Rex is still being installed.
+until [ -f \$C/onecli-ready ] || [ -f \$C/setup-failed ]; do sleep 0.03; done
 [ -f \$C/setup-failed ] && { cat \$C/setup-failed; exit 3; }
 echo $ct | base64 -d | openssl pkeyutl -decrypt -inkey \$C/box.pem -pkeyopt rsa_padding_mode:oaep |
   env $apienv onecli connect --token - >/dev/null 2>&1
-rc=\$?; rm -f \$C/box.pem \$C/box.pub
+rc=\$?; rm -f \$C/box.pem
 [ \$rc = 0 ] || { echo 'the vault refused the session'; exit 4; }
 rm -f \$C/vault-closed
+# Rex is there before the setup's last answer is. The Rex session opens meanwhile.
+until [ -f \$C/rex-ready ] || [ -f \$C/setup-ok ] || [ -f \$C/setup-failed ]; do sleep 0.03; done
+[ -f \$C/setup-failed ] && { cat \$C/setup-failed; exit 3; }
 # A session whose last tab was closed stays listed with no tab. Clear those, then open one if none is left.
 n=0
 for s in \$(rex ls --json 2>/dev/null | jq -r '.sessions // [] | .[].session_id'); do
   if [ \"\$(rex window ls -s \"\$s\" 2>/dev/null | tail -n +2 | wc -l)\" -gt 0 ]; then n=\$((n + 1)); else rex kill \"\$s\" >/dev/null 2>&1; fi
 done
-[ \$n -gt 0 ] || rex new $name >/dev/null 2>&1 || { echo 'Rex could not open a session'; exit 5; }
+# Rex's server was started a moment ago and may not be listening yet, hence the tries.
+if [ \$n = 0 ]; then
+  for i in 1 2 3 4 5 6 7 8 9 10 11 12; do
+    rex new $name >/dev/null 2>&1 && { n=1; break; }
+    sleep 0.25
+  done
+  [ \$n = 1 ] || { echo 'Rex could not open a session'; exit 5; }
+fi
+until [ -f \$C/setup-ok ] || [ -f \$C/setup-failed ]; do sleep 0.03; done
+[ -f \$C/setup-failed ] && { cat \$C/setup-failed; exit 3; }
 echo ok" >"$dir/reply" || { HAND_WHY="the sandbox could not be connected: $(tail -3 "$dir/reply" 2>/dev/null | tr '\n' ' ')"; return 1; }
 }
 
 # ---------------------------------------------------------------------------------------------------- new
 
+# What a new sandbox needs from this computer, packed into <dir>/pack for the first command: your SSH key,
+# the setup script, the watcher and its settings, the note for Rex's service, and your own setup when you
+# have one. Files only, no folders, so unpacking never touches the permissions of a folder that is there.
+pack_files() { # dir
+  local dir=$1 home=$1/home c=.config/rex-sandbox
+  local list=(.ssh/authorized_keys "$c/setup.sh" "$c/rex-sandbox-watch" "$c/watch.env"
+    .config/systemd/user/rex.service.d/10-rex-sandbox-claim.conf)
+  mkdir -p "$home/.ssh" "$home/$c" "$home/.config/systemd/user/rex.service.d" || return 1
+  cp "$STATE/id_ed25519.pub" "$home/.ssh/authorized_keys" &&
+    cp "$ROOT/sandbox/setup.sh" "$ROOT/sandbox/rex-sandbox-watch" "$home/$c/" &&
+    cp "$ROOT/sandbox/rex-claim.conf" "$home/.config/systemd/user/rex.service.d/10-rex-sandbox-claim.conf" || return 1
+  printf 'IDLE_AFTER=%s\nCLOSE_AFTER=%s\nEVERY=20\nTTL=%s\n' \
+    $((IDLE_MINUTES * 60)) $((CLOSE_MINUTES * 60)) "${REX_SANDBOX_TTL:-1800}" >"$home/$c/watch.env"
+  if [ -n "$CUSTOM" ]; then
+    cp "$CUSTOM" "$home/$c/custom.sh" || return 1
+    list+=("$c/custom.sh")
+  fi
+  if [ -s "$dir/current" ]; then
+    cp "$dir/current" "$home/$c/current" || return 1
+    list+=("$c/current")
+  fi
+  # COPYFILE_DISABLE and ustar keep a Mac's extra file attributes out of the archive. gzip runs after tar,
+  # not inside it: a tar that compresses into a pipe pads its output to 10 KB, which doubled this pack.
+  (cd "$home" && COPYFILE_DISABLE=1 tar --format ustar -cf - "${list[@]}") | gzip -9 | base64 | tr -d '\n' >"$dir/pack"
+  [ -s "$dir/pack" ]
+}
+
+# Which OneCLI and which Rex are current, asked from here while the sandbox is still being made. The sandbox's
+# setup then starts its two downloads at once and does not ask first, which from inside a far sandbox takes
+# half a second and more. An answer that is late or looks odd is left out, and the sandbox asks by itself
+# (sandbox/setup.sh has the same two addresses). One line each: "onecli-amd64 <tag>" (asked for that kind of
+# machine, so an arm sandbox asks by itself) and "rex-linux-<arch>.tar.gz <address> <sha256>".
+current_tools() { # file
+  local out=$1
+  command -v curl >/dev/null 2>&1 || return 0
+  curl -fsSL --max-time 2 "https://onecli.sh/cli/version?os=linux&arch=amd64" 2>/dev/null | head -1 |
+    grep -E '^v[0-9]+(\.[0-9]+)*$' | sed 's/^/onecli-amd64 /' >"$out.onecli" &
+  curl -fsSL --max-time 2 https://blob.superlogical.com/api/releases/rex/stable 2>/dev/null |
+    jq -r '.artifacts[]? | "\(.filename) \(.downloadUrl) \(.sha256)"' 2>/dev/null |
+    grep -E '^rex-linux-[a-z0-9]+\.tar\.gz https://[A-Za-z0-9./_-]+ [0-9a-f]{64}$' >"$out.rex" &
+  wait
+  cat "$out.onecli" "$out.rex" >"$out" 2>/dev/null
+}
+
+# The first command in a new sandbox. It is sent the moment the sandbox has an id. The provider answers it as
+# soon as the sandbox can run a command, which on Boat is about a second before Boat calls the sandbox
+# ready. It unpacks the files, starts the setup in the background and makes the one-time key, so the vault
+# token can arrive encrypted. Into <dir>/keys it prints the SSH host key, the socket of the sandbox's Rex
+# server and the public half of the one-time key. Nothing in it is secret.
+# A provider that takes no command yet makes the call fail with no answer. Then it is sent again for as long
+# as the create is under way. It is safe to run twice: a setup that is already running is left alone.
+first_visit() { # id dir
+  local id=$1 dir=$2 i
+  # shellcheck disable=SC2034
+  for i in $(seq 1 200); do
+    provider_run "$id" 60 "C=\$HOME/.config/rex-sandbox
+mkdir -p \$C
+if ! pgrep -f \"bash \$C/setup.sh\" >/dev/null; then
+  # Nothing from an earlier run (a saved image) may pass for this run's answer.
+  rm -f \$C/setup-ok \$C/setup-failed \$C/sandbox-id \$C/current
+  base64 -d | tar -xzf - -C \$HOME || { echo 'the files from your computer could not be unpacked'; exit 3; }
+  chmod 700 \$HOME/.ssh
+  setsid nohup bash \$C/setup.sh >/dev/null 2>&1 </dev/null &
+fi
+rm -f \$C/box.pem
+(umask 077; openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out \$C/box.pem 2>/dev/null)
+k=\$(openssl pkey -in \$C/box.pem -pubout 2>/dev/null)
+[ -n \"\$k\" ] || { echo 'the one-time key could not be made'; exit 3; }
+cut -d' ' -f1,2 /etc/ssh/ssh_host_ed25519_key.pub
+echo /run/user/\$(id -u)/rex/server.sock
+echo \"\$k\"" "$(cat "$dir/pack")" >"$dir/keys" && return 0
+    # An answer from inside is final. No answer: the provider did not take the command.
+    [ -s "$dir/keys" ] && return 1
+    kill -0 "$N_CPID" 2>/dev/null || [ -s "$dir/ready.id" ] || return 1
+    sleep 0.3
+  done
+  return 1
+}
+
 # What "new" has made so far. Not local on purpose: the exit trap that undoes a failed "new" runs after
 # cmd_new has returned, and a local would be gone by then.
-N_NAME="" N_ID="" N_HOSTED="" N_OK="" N_TMP="" N_CPID="" N_T0=0
+N_NAME="" N_ID="" N_HOSTED="" N_OK="" N_TMP="" N_CPID="" N_KPID="" N_HPID="" N_T0=0
 
 step() { say "[$(($(now_ms) - N_T0)) ms] $*"; }
 
@@ -210,6 +302,7 @@ step() { say "[$(($(now_ms) - N_T0)) ms] $*"; }
 undo_work() {
   trap '' PIPE HUP INT TERM
   local sid=$HAND_SID id=$N_ID i
+  [ -n "$N_KPID" ] && kill "$N_KPID" 2>/dev/null
   # The two calls that were under way may still be answering. Their ids land in files.
   # shellcheck disable=SC2034
   for i in $(seq 1 80); do
@@ -249,7 +342,7 @@ undo_new() {
 }
 
 cmd_new() {
-  local name="" id="" tmp ipid state host port files lock vs_seen sock address
+  local name="" id="" tmp ipid state host port lock sock address i why
   while [ $# -gt 0 ]; do
     case "$1" in
       --json) JSON=1 ;;
@@ -268,9 +361,10 @@ cmd_new() {
   valid_name "$name" || die "a name is lowercase letters, digits and dashes, 31 characters at most"
   [ -e "$(session_file "$name")" ] && die "a sandbox session named $name already exists"
   [ -z "$CUSTOM" ] || [ -f "$CUSTOM" ] || die "no custom setup file at $CUSTOM"
-  need jq openssl ssh nc base64
+  # It travels inside one command, and a command has a size limit.
+  [ -z "$CUSTOM" ] || [ "$(wc -c <"$CUSTOM")" -le 64000 ] || die "the custom setup file $CUSTOM is over 64 KB. Let it download what it needs"
+  need jq openssl ssh nc base64 tar gzip
   command -v "$ONECLI" >/dev/null 2>&1 || die "the onecli command is missing. See https://onecli.sh"
-  provider_check >&2 || exit 1
   ensure_key
   # One "new" per name at a time. A lock left by a run that was killed is taken over after two minutes.
   lock=$STATE/sessions/$name.lock
@@ -284,59 +378,65 @@ cmd_new() {
   trap undo_new EXIT
   trap 'exit 130' INT TERM HUP
 
-  printf 'IDLE_AFTER=%s\nCLOSE_AFTER=%s\nEVERY=20\nTTL=%s\n' \
-    $((IDLE_MINUTES * 60)) $((CLOSE_MINUTES * 60)) "${REX_SANDBOX_TTL:-1800}" >"$tmp/watch.env"
-
-  # 1. The OneCLI session starts beside the sandbox, so it costs no time of its own.
+  # 1. The OneCLI session starts beside the sandbox, so it costs no time of its own. So does the question
+  # which OneCLI and Rex are current.
   start_vault_session "$name" "$tmp"
+  current_tools "$tmp/current" &
+  N_HPID=$!
 
-  # 2. The sandbox. The create call carries your SSH key, the watcher and the setup script.
-  files=(".ssh/authorized_keys=$STATE/id_ed25519.pub"
-    ".config/rex-sandbox/rex-sandbox-watch=$ROOT/sandbox/rex-sandbox-watch"
-    ".config/rex-sandbox/watch.env=$tmp/watch.env"
-    ".config/systemd/user/rex.service.d/10-rex-sandbox-claim.conf=$ROOT/sandbox/rex-claim.conf")
-  [ -n "$CUSTOM" ] && files+=(".config/rex-sandbox/custom.sh=$CUSTOM")
-  provider_create "$name" "$ROOT/sandbox/setup.sh" "$tmp/created.id" "${files[@]}" >"$tmp/ready.id" &
+  # 2. The sandbox. Nothing goes in with the create: the first command carries the files (step 3).
+  provider_create "$name" "$tmp/created.id" >"$tmp/ready.id" &
   N_CPID=$!
-  # The vault answers long before the sandbox is ready. When it refuses (a wrong vault, a vault not named),
-  # say so now and not seconds later.
-  vs_seen=""
-  while kill -0 "$N_CPID" 2>/dev/null; do
-    if [ -z "$vs_seen" ] && ! kill -0 "$VS_PID" 2>/dev/null; then
-      vs_seen=1
-      [ -n "$(jq -r '.id // empty' "$tmp/session.json" 2>/dev/null)" ] ||
-        die "OneCLI did not start a session: $(onecli_why "$tmp/onecli.err")"
-    fi
-    sleep 0.1
-  done
-  wait "$N_CPID"
-  id=$(cat "$tmp/ready.id" 2>/dev/null)
+  # The id comes about a second into the create, long before the sandbox is called ready.
+  while [ ! -s "$tmp/created.id" ] && kill -0 "$N_CPID" 2>/dev/null; do sleep 0.03; done
+  id=$(cat "$tmp/created.id" 2>/dev/null)
   N_ID=$id
-  [ -n "$id" ] || die "the sandbox did not start: $(head -c 300 "$tmp/created.id.err" 2>/dev/null | tr '\n' ' ')"
-  step "sandbox $id is ready"
+  if [ -z "$id" ]; then
+    wait "$N_CPID"
+    # The provider is not asked beforehand whether it is there and signed in: that costs every start a sixth
+    # of a second. It is asked now, for a plain reason.
+    why=$(provider_check) || die "$why"
+    die "the sandbox did not start: $(head -c 300 "$tmp/created.id.err" 2>/dev/null | tr '\n' ' ')"
+  fi
+  step "sandbox $id is being made"
 
-  # 3. Its address, beside its host key and its one-time key.
-  (provider_info "$id" >"$tmp/info") &
-  ipid=$!
-  at_once provider_run "$id" 60 'C=$HOME/.config/rex-sandbox
-until [ -s $C/box.pub ] || [ -f $C/setup-failed ]; do sleep 0.03; done
-[ -s $C/box.pub ] || { cat $C/setup-failed; exit 3; }
-cut -d" " -f1,2 /etc/ssh/ssh_host_ed25519_key.pub
-echo /run/user/$(id -u)/rex/server.sock
-cat $C/box.pub' >"$tmp/keys" || die "the sandbox setup failed: $(tail -3 "$tmp/keys" | tr '\n' ' ')"
-  wait "$ipid"
-  read -r state host port <"$tmp/info"
-  [ "$state" = awake ] && [ "$host" != - ] || die "the sandbox has no address (state: $state)"
+  # 3. The first command: files in, setup started, keys out. It waits at the provider until the sandbox can
+  # run it. Meanwhile the vault answers. When it refuses (a wrong vault, a vault not named), say so now.
+  # (The answers of step 1's question are in by now. They have two seconds from the start at the most.)
+  wait "$N_HPID"
+  pack_files "$tmp" || die "could not pack the files for the sandbox"
+  first_visit "$id" "$tmp" &
+  N_KPID=$!
+  wait "$VS_PID"
+  [ -n "$(jq -r '.id // empty' "$tmp/session.json" 2>/dev/null)" ] ||
+    die "OneCLI did not start a session: $(onecli_why "$tmp/onecli.err")"
+  wait "$N_KPID" ||
+    die "the sandbox could not be set up: $(tail -3 "$tmp/keys" 2>/dev/null | tr '\n' ' ')$(head -c 300 "$tmp/created.id.err" 2>/dev/null | tr '\n' ' ')"
+  N_KPID=""
   echo "rex-sandbox-$id $(head -1 "$tmp/keys")" >"$STATE/known_hosts.d/$name"
   sock=$(sed -n 2p "$tmp/keys")
   tail -n +3 "$tmp/keys" >"$tmp/box.pub"
-  write_ssh_entry "$name" "$id"
-  write_session "$name" "$id" "" "$host" "$port"
-  step "address and keys known"
+  step "sandbox $id runs commands, keys known"
 
-  # 4. The vault session goes in, and a Rex session opens.
+  # 4. The vault session goes in, and a Rex session opens. The address is asked beside it.
+  (provider_info "$id" >"$tmp/info") &
+  ipid=$!
   hand_over "$name" "$id" "$tmp"
   [ -z "$HAND_WHY" ] || die "$HAND_WHY"
+  wait "$ipid"
+  read -r state host port <"$tmp/info"
+  # The provider may still be finishing the create. It has to call the sandbox awake before this is over.
+  # shellcheck disable=SC2034
+  for i in $(seq 1 40); do
+    [ "$state" = awake ] && [ "$host" != - ] && break
+    sleep 0.5
+    read -r state host port <<EOF
+$(provider_info "$id")
+EOF
+  done
+  [ "$state" = awake ] && [ "$host" != - ] || die "the sandbox has no address (state: $state)"
+  wait "$N_CPID"
+  write_ssh_entry "$name" "$id"
   write_session "$name" "$id" "$HAND_SID" "$host" "$port"
   step "vault connected and Rex session made"
 
@@ -376,37 +476,71 @@ cmd_list() {
 }
 
 cmd_wake() {
-  local name="" t0 id sid state host port was i tmp why renewed=false
+  local name="" t0 id sid state host port was i tmp why renewed=false wpid="" ipid visited="" after=0
   for a in "$@"; do case "$a" in --json) JSON=1 ;; *) name=$a ;; esac; done
   [ -n "$name" ] || die "usage: rex-sandbox wake <name>"
   have_session "$name"
-  provider_check >&2 || exit 1
   t0=$(now_ms)
   id=$(field "$name" id)
   sid=$(field "$name" onecli_session)
-  read -r state host port <<EOF
-$(provider_info "$id")
-EOF
+  tmp=$(mktemp -d "${TMPDIR:-/tmp}/rex-sandbox.XXXXXX")
+  # shellcheck disable=SC2064
+  trap "rm -rf '$tmp'" EXIT
+  # One visit to the sandbox, every time, so that wake repairs a session whatever happened to it. After a
+  # long sleep the sandbox is on another machine, with another address and another host key.
+  # The visit is tried at once, beside the question where the sandbox is and beside the wake call itself. An
+  # awake sandbox answers the visit, and the wake call changes nothing there (checked on Boat: it answers
+  # "running" and every process inside goes on). A sleeping one refuses the visit in a fifth of a second.
+  (provider_info "$id" >"$tmp/info") &
+  ipid=$!
+  (provider_wake "$id" >"$tmp/wake.why" 2>&1) &
+  wpid=$!
+  learn_host_key "$name" "$id" "$tmp" && visited=1
+  wait "$ipid"
+  read -r state host port <"$tmp/info"
   was=$state
-  [ "$state" = gone ] && die "the sandbox of $name no longer exists. Remove it with: rex-sandbox delete $name --yes"
-  if [ "$state" != awake ]; then
-    why=$(provider_wake "$id") || die "could not wake $name: ${why:-the provider refused}"
+  if [ "$state" = gone ]; then
+    # A provider that cannot be asked looks the same as a sandbox that is gone.
+    why=$(provider_check) || die "$why"
+    die "the sandbox of $name no longer exists. Remove it with: rex-sandbox delete $name --yes"
+  fi
+  if [ -z "$visited" ]; then
+    # A sandbox takes commands about a second before the provider's own wake call returns, so the visit is
+    # tried again and again while that call is under way.
+    for i in $(seq 1 300); do
+      # Where it is now is asked beside each try: after a sleep the address can be another one.
+      (provider_info "$id" >"$tmp/info") &
+      ipid=$!
+      learn_host_key "$name" "$id" "$tmp" && visited=1
+      wait "$ipid"
+      [ -n "$visited" ] && break
+      if ! kill -0 "$wpid" 2>/dev/null; then
+        # The wake call is over. A few more tries, then give up.
+        if [ "$after" = 0 ]; then
+          wait "$wpid" || die "could not wake $name: $(head -1 "$tmp/wake.why" 2>/dev/null)"
+        fi
+        after=$((after + 1))
+        [ "$after" -gt 15 ] && break
+      fi
+      # Often at first, then once a second: a sandbox back from a long sleep takes its time.
+      if [ "$i" -gt 6 ]; then sleep 0.8; else sleep 0.2; fi
+    done
+    # (The wake call may still be on its way back. It is left to finish by itself: the sandbox answered.)
+    [ -n "$visited" ] || die "$name does not answer yet. Try again in a moment"
+    read -r state host port <"$tmp/info"
+  fi
+  # Where it is now, when the answer that came with the visit does not say.
+  if [ "$state" != awake ] || [ "$host" = - ]; then
     # shellcheck disable=SC2034
     for i in $(seq 1 60); do
       read -r state host port <<EOF
 $(provider_info "$id")
 EOF
       [ "$state" = awake ] && [ "$host" != - ] && break
-      sleep 2
+      sleep 1
     done
     [ "$state" = awake ] || die "$name is still waking. Try again in a moment"
   fi
-  # One visit to the sandbox, every time, so that wake repairs a session whatever happened to it. After a
-  # long sleep the sandbox is on another machine, with another address and another host key.
-  tmp=$(mktemp -d "${TMPDIR:-/tmp}/rex-sandbox.XXXXXX")
-  # shellcheck disable=SC2064
-  trap "rm -rf '$tmp'" EXIT
-  learn_host_key "$name" "$id" "$tmp" || die "could not read the host key of $name"
   # One Rex session, one vault session. When the old one is over (this sandbox closed it with its Rex
   # session, or it was ended in the OneCLI account), the sandbox gets a new one.
   if [ -s "$tmp/box.pub" ]; then
@@ -474,10 +608,10 @@ cmd_delete() {
 cmd_connect() {
   local name=${1:-} id host port at state h p now no why
   [ -f "$(session_file "$name")" ] || { say "no sandbox session named $name"; exit 1; }
-  id=$(field "$name" id)
-  host=$(field "$name" host)
-  port=$(field "$name" port)
-  at=$(field "$name" at)
+  # One reading of the session file. A value that is missing reads as "-", so the four stay in their places.
+  read -r id host port at <<EOF
+$(jq -r 'def v: if . == null or . == "" then "-" else tostring end; "\(.id | v) \(.host | v) \(.port | v) \(.at // 0)"' "$(session_file "$name")" 2>/dev/null)
+EOF
   now=$(date +%s)
   no=$STATE/sessions/$name.refused
   # An address learned in the last minute is used as it is. Otherwise ask where the sandbox is now.
@@ -510,6 +644,12 @@ EOF
       exit 1
     fi
   fi
+  [ -n "$host" ] && [ "$host" != - ] || { say "$name has no address yet. Wake it first: rex-sandbox wake $name"; exit 1; }
+  # Carry the bytes, with a small relay of our own (bin/rex-sandbox-relay) and not with nc, for one reason:
+  # the relay sends every small packet at once, and nc cannot be told to. A computer with no perl uses nc.
+  if command -v perl >/dev/null 2>&1 && [ -f "$ROOT/bin/rex-sandbox-relay" ]; then
+    exec perl "$ROOT/bin/rex-sandbox-relay" "$host" "$port"
+  fi
   exec nc "$host" "$port"
 }
 
@@ -518,7 +658,7 @@ EOF
 cmd_doctor() {
   local bad=0 c msg known id nm n
   line() { printf '%-9s %s\n' "$1" "$2"; }
-  for c in jq openssl ssh nc base64 perl; do
+  for c in jq openssl ssh nc base64 tar gzip perl; do
     if command -v "$c" >/dev/null 2>&1; then line ok "$c"; else line MISSING "$c"; bad=1; fi
   done
   if msg=$(provider_check); then line ok "$PROVIDER, signed in"; else line PROBLEM "$msg"; bad=1; fi

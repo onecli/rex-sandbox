@@ -5,12 +5,18 @@
 # file beside this one with the same functions and set REX_SANDBOX_PROVIDER to its name.
 #
 #   provider_check                                    0 when the CLI is there and signed in, else says why
-#   provider_create <name> <setup> <idfile> <f>...    make a sandbox, write its id to <idfile> as soon as it is
-#                                                     known, print the id once the sandbox is ready.
-#                                                     Each <f> is "path-in-sandbox=local-file"
+#   provider_create <name> <idfile>                   make a sandbox, write its id to <idfile> as soon as it is
+#                                                     known, print the id once the provider calls it ready.
+#                                                     Nothing goes in with the create: rex-sandbox sends its
+#                                                     files with its first provider_run
 #   provider_info <id>                                print "<awake|asleep|gone|busy> <host> <port>"
-#   provider_run <id> <seconds> <script>              run a bash script inside, print its output
-#   provider_wake <id>                                0 once the sandbox is awake, waits out a stop in progress
+#   provider_run <id> <seconds> <script> [input]      run a bash script inside, print its output. [input] is
+#                                                     one line of base64 the script finds on its standard
+#                                                     input. It may be called as soon as the id is known:
+#                                                     the answer comes when the sandbox can run it, or the
+#                                                     call fails and is tried again
+#   provider_wake <id>                                0 once the sandbox is awake, waits out a stop in progress.
+#                                                     Asked of a sandbox that is awake it changes nothing
 #   provider_stop <id> / provider_delete <id>         these three print the provider's reason when they fail
 #   provider_states                                   print "<id> <awake|asleep|busy>" for every sandbox
 #   provider_named                                    print "<id> <name>" for every sandbox rex-sandbox made
@@ -70,12 +76,10 @@ provider_check() {
 }
 
 provider_create() {
-  local name=$1 setup=$2 idfile=$3 f line ev id environment
-  shift 3
+  local name=$1 idfile=$2 line ev id environment
   environment=$(_boat_environment 2>"$idfile.err") || return 0
   local args=(--environment "$environment" --type "${REX_SANDBOX_SIZE:-small}" --name "rex-sandbox-$name"
-    --label rex-sandbox=1 --ttl "${REX_SANDBOX_TTL:-1800}" --setup-file "$setup" --json)
-  for f in "$@"; do args+=(--file "$f"); done
+    --label rex-sandbox=1 --ttl "${REX_SANDBOX_TTL:-1800}" --json)
   [ -n "${REX_SANDBOX_IMAGE:-}" ] && args+=(--from "$REX_SANDBOX_IMAGE")
   boat new "${args[@]}" 2>"$idfile.err" | while IFS= read -r line; do
     read -r ev id <<EOF
@@ -98,11 +102,15 @@ provider_info() {
   if [ -n "$ep" ]; then echo "$(_boat_state "$state") ${ep%:*} ${ep##*:}"; else echo "$(_boat_state "$state") - -"; fi
 }
 
+# The script travels as base64 inside one command. The input is base64 already and travels beside it as it
+# is, not wrapped a second time, which keeps the first command (the files for a new sandbox) a third smaller.
 provider_run() {
-  local id=$1 secs=$2 b64 out
+  local id=$1 secs=$2 input=${4:-} b64 out from="</dev/null"
   b64=$(printf '%s' "$3" | base64 | tr -d '\n')
+  case "$input" in *[!A-Za-z0-9+/=]*) return 1 ;; esac
+  [ -z "$input" ] || from="<<<$input"
   out=$(boat exec "$id" --timeout "$secs" --json -- bash -lc \
-    "f=\$(mktemp); echo $b64 | base64 -d > \$f; bash -l \$f </dev/null; rc=\$?; rm -f \$f; exit \$rc" 2>/dev/null)
+    "f=\$(mktemp); echo $b64 | base64 -d > \$f; bash -l \$f $from; rc=\$?; rm -f \$f; exit \$rc" 2>/dev/null)
   printf '%s' "$out" | jq -r '.stdout // empty' 2>/dev/null
   [ "$(printf '%s' "$out" | jq -r '.exitCode // 1' 2>/dev/null)" = 0 ]
 }
