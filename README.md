@@ -9,7 +9,7 @@ sleep. Come back and it wakes up where you left it.
 
 | | |
 |---|---|
-| A new session | 4 to 10 seconds, measured over twenty-four runs. Most took 6 to 8 |
+| A new session | 4 to 10 seconds, measured over twenty-five runs. Most took 6 to 8 |
 | Rex connecting to it | one ssh connection. 6 seconds from a Mac a third of a second away from the sandbox |
 | Waking a sleeping session | about 4 seconds |
 | A sleeping session costs | no machine time at Boat. Its disk is kept |
@@ -274,6 +274,13 @@ side was run on a new account, and on a new vault of an account in production.
   `rex` command connected to a new session at the first try (5.5 seconds), typed a command into its
   terminal and read the answer from its screen, with a call through the vault in it (200). After a sleep
   and a wake a counting loop in that terminal carried on.
+- **As the Rex app would run it** (26 December). The app could not be driven from outside, so its part was
+  run by hand with the app's own environment, read from the running app: a `PATH` of
+  `/usr/bin:/bin:/usr/sbin:/sbin` and nothing from a shell. The app is not in Apple's app sandbox. `new`
+  (6.2 seconds), ssh and Rex's connection at once and again 70 seconds later, when the connection first
+  asks Boat where the sandbox is (5.6 seconds). A session made with `--idle 5` was asleep 5 minutes after
+  its last terminal output, ssh to it was refused in 0.4 seconds, **Open** woke it in 4.2, and Rex connected
+  again.
 - `new`, `list`, `wake`, `sleep`, `delete`, `doctor`, the installer (twice in a row) and plain ssh.
 - The installer and the uninstaller against pretend home folders ([`test/install.sh`](test/install.sh)), on
   macOS 26, Ubuntu, Debian and Alpine, on 26 December: both files come back byte for byte, also when a last
