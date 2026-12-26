@@ -249,7 +249,7 @@ undo_new() {
 }
 
 cmd_new() {
-  local name="" id="" tmp ipid state host port files lock vs_seen
+  local name="" id="" tmp ipid state host port files lock vs_seen sock address
   while [ $# -gt 0 ]; do
     case "$1" in
       --json) JSON=1 ;;
@@ -322,12 +322,14 @@ cmd_new() {
 until [ -s $C/box.pub ] || [ -f $C/setup-failed ]; do sleep 0.03; done
 [ -s $C/box.pub ] || { cat $C/setup-failed; exit 3; }
 cut -d" " -f1,2 /etc/ssh/ssh_host_ed25519_key.pub
+echo /run/user/$(id -u)/rex/server.sock
 cat $C/box.pub' >"$tmp/keys" || die "the sandbox setup failed: $(tail -3 "$tmp/keys" | tr '\n' ' ')"
   wait "$ipid"
   read -r state host port <"$tmp/info"
   [ "$state" = awake ] && [ "$host" != - ] || die "the sandbox has no address (state: $state)"
   echo "rex-sandbox-$id $(head -1 "$tmp/keys")" >"$STATE/known_hosts.d/$name"
-  tail -n +2 "$tmp/keys" >"$tmp/box.pub"
+  sock=$(sed -n 2p "$tmp/keys")
+  tail -n +3 "$tmp/keys" >"$tmp/box.pub"
   write_ssh_entry "$name" "$id"
   write_session "$name" "$id" "" "$host" "$port"
   step "address and keys known"
@@ -338,10 +340,14 @@ cat $C/box.pub' >"$tmp/keys" || die "the sandbox setup failed: $(tail -3 "$tmp/k
   write_session "$name" "$id" "$HAND_SID" "$host" "$port"
   step "vault connected and Rex session made"
 
-  # 5. Tell Rex on this computer where the sandbox is.
+  # 5. Tell Rex on this computer where the sandbox is. The address also names the socket of the sandbox's
+  # Rex server. Without it Rex's first connection asks the sandbox for that path over an ssh connection of
+  # its own, then opens a second one: 11 seconds from a third of a second away, past Rex's 10 second limit.
+  # With it the first connection is the one ssh connection (6 seconds from there).
   if use_rex; then
-    "$REX" hosts add "$name" "ssh://$name.rex-sandbox" >/dev/null 2>&1 && N_HOSTED=1 ||
-      say "could not add the host to Rex. Add it yourself: rex hosts add $name ssh://$name.rex-sandbox"
+    case "$sock" in /*) address=ssh://$name.rex-sandbox$sock ;; *) address=ssh://$name.rex-sandbox ;; esac
+    "$REX" hosts add "$name" "$address" >/dev/null 2>&1 && N_HOSTED=1 ||
+      say "could not add the host to Rex. Add it yourself: rex hosts add $name $address"
   fi
   N_OK=1
   if [ -n "$JSON" ]; then
