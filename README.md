@@ -9,7 +9,7 @@ sleep. Come back and it wakes up where you left it.
 
 | | |
 |---|---|
-| A new session | 4 to 9 seconds, measured over fifteen runs. Most took 7 to 8 |
+| A new session | 4 to 10 seconds, measured over twenty-one runs. Most took 6 to 8 |
 | Waking a sleeping session | about 4 seconds |
 | A sleeping session costs | no machine time at Boat. Its disk is kept |
 | Keys inside the sandbox | none of yours. One OneCLI session token, for this sandbox only |
@@ -17,9 +17,9 @@ sleep. Come back and it wakes up where you left it.
 Sandboxes come from [Boat](https://boat.dev) today. The provider is one small file, so another service can
 be added (see [Another provider](#another-provider)).
 
-> **Status: new.** Every command and every action below was run live against Boat and OneCLI, with a Linux
-> machine in the role of your computer. It has not been run yet with the Rex app on a Mac or on a phone. See
-> [What was tested](#what-was-tested).
+> **Status: new.** Every command and every action below was run live against Boat and OneCLI: from a Linux
+> machine in the role of your computer, set up from nothing by this README, and from a Mac's shell. It has
+> not been run yet with the Rex app on a Mac or on a phone. See [What was tested](#what-was-tested).
 
 ## What you need
 
@@ -209,7 +209,8 @@ sequenceDiagram
 - **Boat keeps a stopped sandbox for 14 days.** Wake a session within that time or save what matters.
 - **Do not power the sandbox off from inside** (`sudo poweroff`). Boat does not notice and keeps it listed as
   running. Use `rex-sandbox sleep`.
-- **A stop takes about 10 seconds at Boat, and connecting to the sandbox meanwhile slows it down.** With
+- **A stop takes 6 to 30 seconds at Boat, and connecting to the sandbox meanwhile slows it down.** Most
+  took 6 to 10 seconds. The slow ones (20 and 30 seconds) were the first stop of a new sandbox. With
   something knocking on a stopping sandbox's ssh port every few seconds, the stop took 2 to 5 minutes in our
   tests. That is why rex-sandbox never lets a connection through to a sandbox Boat does not call awake.
 - **Where sandboxes run is Boat's choice.** `boat new` has no region setting. In our tests sandboxes landed
@@ -235,9 +236,19 @@ sequenceDiagram
 
 ## What was tested
 
-Run live on 25 December 2026, against Boat and OneCLI, with Rex 1.0.1 and OneCLI 3.27. The OneCLI side was
-run twice: on a new account, and on a new vault of an account in production.
+Run live on 25 and 26 December 2026, against Boat and OneCLI, with Rex 1.0.1 and OneCLI 3.27. The OneCLI
+side was run on a new account, and on a new vault of an account in production.
 
+- **From nothing, by this README alone** (26 December): a blank Ubuntu machine got Rex, `boat` and `onecli`
+  by the lines under [What you need](#what-you-need), a clone of this repository and `install.sh`. Then
+  `new` (7 seconds), the two commands of [Use](#use) inside the session, a command typed into the session's
+  terminal through Rex and read back from its screen, `sleep`, `wake` with a program still counting where
+  it had stopped, a session left alone with `--idle 5` asleep 5 and a half minutes after it was made, the
+  plugin's options, a custom script, an update, and an uninstall with Rex running. What that run stumbled
+  on is fixed above: the install lines, `delete --yes`, `rex config reload`, and where plugin options reach.
+- **From a Mac's shell** (macOS 26, its own bash 3.2, 26 December), with the state in a scratch folder and
+  no Rex: the first `new`, which made the Boat environment (9.5 seconds), two more (6 seconds), ssh, `sleep`,
+  `wake` (3.5 seconds) and `delete`.
 - `new`, `list`, `wake`, `sleep`, `delete`, `doctor`, the installer (twice in a row) and plain ssh.
 - The installer and the uninstaller against pretend home folders ([`test/install.sh`](test/install.sh)), on
   macOS 26, Ubuntu, Debian and Alpine, on 26 December: both files come back byte for byte, also when a last
