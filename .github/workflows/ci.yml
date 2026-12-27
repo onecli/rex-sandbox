@@ -1,0 +1,77 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      BASH_FILES: bin/rex-sandbox examples/custom.sh providers/boat.sh sandbox/rex-sandbox-watch sandbox/setup.sh
+      SH_FILES: install.sh test/check.sh test/install.sh test/pack.sh test/relay.sh
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: shellcheck
+        run: |
+          # shellcheck disable=SC2086 # each list splits into its files
+          shellcheck -S warning $BASH_FILES $SH_FILES
+
+      # Each file with the shell it runs under. Ubuntu's sh is dash, which also catches a bash habit in a sh file.
+      - name: Syntax
+        run: |
+          for f in $BASH_FILES; do bash -n "$f"; done
+          for f in $SH_FILES; do sh -n "$f"; done
+          perl -wc bin/rex-sandbox-door
+          perl -wc bin/rex-sandbox-relay
+
+  # On Linux and on macOS, whose /bin/bash is 3.2. None of these needs Boat, OneCLI or a Rex server.
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      # The plugin check loads rex_sandbox.lua with `rex config check`. Rex comes the way a sandbox gets it: the
+      # stable release, checked against the sha256 its release record gives.
+      - name: Rex
+        run: |
+          os=$(uname -s | tr '[:upper:]' '[:lower:]')
+          case $RUNNER_ARCH in ARM64) arch=arm64 ;; *) arch=amd64 ;; esac
+          line=$(curl -fsSL https://blob.superlogical.com/api/releases/rex/stable |
+            jq -r --arg f "rex-$os-$arch.zip" '.artifacts[] | select(.filename == $f) | "\(.downloadUrl) \(.sha256)"')
+          [ -n "$line" ] || { echo "no rex-$os-$arch.zip in the stable release"; exit 1; }
+          curl -fsSL -o "$RUNNER_TEMP/rex.zip" "${line% *}"
+          echo "${line#* }  $RUNNER_TEMP/rex.zip" | shasum -a 256 -c
+          mkdir -p "$HOME/.local/bin"
+          unzip -oq "$RUNNER_TEMP/rex.zip" rex -d "$HOME/.local/bin"
+          echo "$HOME/.local/bin" >>"$GITHUB_PATH"
+
+      - name: The plugin loads, with every option, and the door and the tab helper compile
+        run: sh test/check.sh
+
+      - name: The installer, in pretend home folders
+        run: sh test/install.sh
+
+      - name: The relay, against a service on this machine
+        run: sh test/relay.sh
+
+      - name: The first command of a new sandbox, and its size
+        run: sh test/pack.sh

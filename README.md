@@ -511,12 +511,17 @@ ten small functions, listed at the top of the file. Write a file beside it with 
 ## Develop
 
 ```sh
-sh test/check.sh                                                     # the plugin loads, with every option, and the door compiles
+sh test/check.sh                                                     # the plugin loads, with every option, and the door and the tab helper compile
 sh test/install.sh                                                   # the installer, in pretend home folders
 sh test/relay.sh                                                     # the relay, against a service on this computer
 sh test/pack.sh                                                      # the first command: what is sent, and its size
 rex do test/smoke.lua plugin=$PWD/rex_sandbox.lua action=sessions    # one action, prompts answered by arguments
-shellcheck bin/rex-sandbox providers/*.sh sandbox/*.sh install.sh test/*.sh
+shellcheck -S warning bin/rex-sandbox examples/custom.sh install.sh providers/*.sh sandbox/setup.sh sandbox/rex-sandbox-watch test/*.sh
 ```
+
+Every pull request into `main` runs the same checks in CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)):
+shellcheck and a syntax check of every script on Linux, then the four tests on Linux and on macOS, with the
+stable Rex release. They need no Boat, no OneCLI and no Rex server. `main` takes changes only through a pull
+request whose checks passed.
 
 MIT licence.
