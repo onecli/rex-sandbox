@@ -98,11 +98,17 @@ tab or split made with the `rex` command in that session runs on your computer u
 `--host api-fix`. What the app's own New Tab does there is not tested yet.
 
 **New Session** takes the app to the new session at once, before the sandbox exists. Its first tab, titled
-"Starting api-fix", shows each step with its time while the sandbox is made, and gives way to the sandbox's
-own tab when that is open, 5 to 12 seconds in our tests. Ctrl-C in that tab, or closing it, stops the
-making and removes what was made so far. When something fails, the tab says what, and that nothing was left
-behind, and closes the session when you press Enter. The making runs in a process of its own, so closing
-the tab cannot cut the removal short.
+"Starting api-fix", draws a vault door in pixels with one gold bolt for each step, and the steps with their
+times beside it. Each bolt draws back when its step is done, the door swings open on the sandbox's prompt,
+and the tab gives way to the sandbox's own tab, which opened behind it: 5 to 12 seconds in our tests. On a
+narrow screen, such as a phone, the door stands above the words, and in a very small tab only the words
+show. The door takes about a quarter of one core while it draws, and needs `perl`, which a Mac has.
+`REX_SANDBOX_LOADER=plain` shows the steps as lines instead.
+
+Ctrl-C in that tab, or closing it, stops the making and removes what was made so far. When something fails,
+the bolts lock again and the tab says what failed, what was removed, and that nothing was left behind, and
+closes the session when you press Enter. The making runs in a process of its own, so closing the tab cannot
+cut the removal short.
 
 Rex 1.1 is a preview today (1.1.0-preview.4, 23 December 2026), and the Rex app 1.0.2 brings a 1.0.1
 server. rex-sandbox finds out by itself which Rex it talks to, and needs a `rex` command of the same kind as
@@ -167,7 +173,8 @@ pushing that timer forward.
 ## Settings
 
 Set them in the plugin, as flags, as `REX_SANDBOX_*` variables, or as `KEY=value` lines in
-`~/.config/rex-sandbox/config`. A flag wins over a variable, a variable over the file.
+`~/.config/rex-sandbox/config`. A flag wins over a variable, a variable over the file. Variables given to
+`new` also hold in New Session's tab, which the Rex server starts.
 
 When your OneCLI account has more than one vault, set `vault` (a vault's name, slug or id). Without it `new`
 stops after 1 to 3 seconds and lists your vaults.
@@ -199,6 +206,7 @@ require("rex_sandbox").setup{
 | | | `BOAT_ENVIRONMENT` | `rex-sandbox`, made for you |
 | | | `KIND` | `claude` (the agent OneCLI sets the session up for) |
 | | | `TABS` | `auto`: the tab on your computer's Rex when it is 1.1 or later. `sandbox`: the 1.0 way |
+| | | `LOADER` | `door`: New Session's tab draws the vault door. `plain`: the steps as lines |
 | `cli` | | | `rex-sandbox` |
 | `label`, `category`, `keys` | | | how the actions are named, grouped and bound |
 
@@ -441,6 +449,16 @@ kept Rex 1.0.1 as their own server, and that was enough for them.
   Enter closed the session. Ctrl-C a second into the making, and the session closed a second into it: each
   time Boat, OneCLI, the Rex server and this computer held nothing of it afterwards. (Before the making ran
   in a process of its own, closing the session left the sandbox and its vault session behind.)
+- **The vault door** in that tab (27 December, the same server, a 142 by 47 tab as in the app): made in 7.0
+  seconds, the four bolts drawn back as the steps ended, the door open on the sandbox's prompt, and the
+  sandbox's tab, opened behind the door, in front with the door's tab gone. A vault that does not exist: the
+  bolts locked again 1.3 seconds in, with the reason, "sandbox … deleted" and Enter to close. Ctrl-C 3
+  seconds in: "Stopped.", the sandbox deleted and the vault session ended. Ctrl-C after the last step (the
+  door already open): the session stayed, made. The tab closed 2.5 seconds in, and the whole session closed
+  4 seconds in: within a second nothing of it was left at Boat, OneCLI, the Rex server or this computer.
+  `REX_SANDBOX_LOADER=plain`, given as a variable only, reached the tab and showed the lines. Also seen,
+  with a stand-in for the making: a phone's 46 by 44 and an 80 by 24 tab. The door used 2.8 seconds of CPU
+  in 12 seconds, 12 MB of memory, and wrote 88 KB a second to the tab.
 
 **In the Rex app with a 1.1 server** (27 December): the Mac's own Rex server was switched to the
 1.1.0-preview.4, on the same address and with the same state, under the Rex app 1.0.2. **Sandbox: New
@@ -464,11 +482,11 @@ ten small functions, listed at the top of the file. Write a file beside it with 
 ## Develop
 
 ```sh
-sh test/check.sh                                                     # the plugin loads, with every option
+sh test/check.sh                                                     # the plugin loads, with every option, and the door compiles
 sh test/install.sh                                                   # the installer, in pretend home folders
 sh test/relay.sh                                                     # the relay, against a service on this computer
 sh test/pack.sh                                                      # the first command: what is sent, and its size
-rex do test/smoke.lua plugin=$PWD/rex_sandbox.lua action=list        # one action, prompts answered by flags
+rex do test/smoke.lua plugin=$PWD/rex_sandbox.lua action=sessions    # one action, prompts answered by arguments
 shellcheck bin/rex-sandbox providers/*.sh sandbox/*.sh install.sh test/*.sh
 ```
 

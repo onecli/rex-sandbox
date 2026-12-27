@@ -1,0 +1,498 @@
+#!/usr/bin/perl
+# rex-sandbox-door <name> <dir> <command...>: the tab that New Session opens in Rex 1.1 while it makes a
+# sandbox. It runs the command (the rest of "new") in a session of its own, so that closing the tab cannot
+# cut its cleanup short, and draws a vault door with four bolts, one per step. The command writes its steps
+# to <dir>/log, its end to <dir>/status ("tab <window>", "ready" or "failed") and why it failed to <dir>/why.
+#
+# Each bolt slides back when its step is done, and the wheel spins faster while your Rex reaches the sandbox.
+# When the sandbox's tab is open the door swings open and this ends with 0, so the tab can give way to the
+# sandbox's. Anything else: the door locks again while the command removes what it made, the screen says why,
+# and Enter ends this with 1. Ctrl-C and closing the tab stop the command, which then removes what it made.
+#
+# It draws the way any terminal can: colored cells, and the upper half block (U+2580) with a foreground and
+# a background color for two square pixels per cell. Each frame sends only the cells that changed.
+use strict;
+use warnings;
+use utf8;
+use POSIX qw(setsid WNOHANG);
+use Time::HiRes qw(time);
+
+my ($NAME, $DIR, @CMD) = @ARGV;
+defined $DIR && @CMD or die "usage: rex-sandbox-door <name> <dir> <command...>\n";
+my ($LOG, $STATUS, $WHY) = ("$DIR/log", "$DIR/status", "$DIR/why");
+
+# ----------------------------------------------------------------------------------------------- the work
+open(my $lw, '>', $LOG) or die "rex-sandbox: cannot write $LOG: $!\n";
+my $pid = fork();
+defined $pid or die "rex-sandbox: cannot start: $!\n";
+if ($pid == 0) {
+  open(STDIN, '<', '/dev/null');
+  open(STDOUT, '>&', $lw);
+  open(STDERR, '>&', $lw);
+  setsid();
+  $SIG{$_} = 'DEFAULT' for qw(INT TERM HUP PIPE);
+  exec(@CMD) or POSIX::_exit(127);
+}
+close($lw);
+my $alive = 1;
+sub stop_work { kill('TERM', $pid) if $alive }
+
+# ----------------------------------------------------------------------------------------------- terminal
+my $TTY = -t STDIN;
+my $saved = $TTY ? `stty -g 2>/dev/null` : '';
+chomp $saved;
+system('stty -echo -icanon min 0 time 0 2>/dev/null') if $TTY;
+my $restored = 0;
+sub restore {
+  return if $restored++;
+  syswrite(STDOUT, "\e[0m\e[?7h\e[?25h");
+  system("stty '$saved' 2>/dev/null") if $saved;
+}
+END { restore() }
+
+my ($stop_t, $winch, $keys_eof) = (undef, 1, !$TTY);
+$SIG{INT} = sub { stop_work(); $stop_t //= -1 };    # Ctrl-C: the command stops and removes what it made
+$SIG{HUP} = $SIG{TERM} = sub { stop_work(); POSIX::_exit(129) };    # the tab is closed
+$SIG{WINCH} = sub { $winch = 1 };
+$SIG{PIPE} = 'IGNORE';
+
+my ($COLS, $ROWS) = (80, 24);
+sub size {
+  my $s = $TTY ? `stty size 2>/dev/null` : '';
+  my ($r, $c) = $s =~ /(\d+)\s+(\d+)/;
+  ($ROWS, $COLS) = ($r && $c) ? ($r, $c) : (24, 80);
+}
+
+# ----------------------------------------------------------------------------------------------- colors
+sub C { hex(substr($_[0], 1)) }
+sub mix {
+  my ($a, $b, $t) = @_;
+  $t = $t < 0 ? 0 : $t > 1 ? 1 : $t;
+  my ($ar, $ag, $ab) = ($a >> 16 & 255, $a >> 8 & 255, $a & 255);
+  my ($br, $bg, $bb) = ($b >> 16 & 255, $b >> 8 & 255, $b & 255);
+  return (int($ar + ($br - $ar) * $t + .5) << 16) | (int($ag + ($bg - $ag) * $t + .5) << 8) | int($ab + ($bb - $ab) * $t + .5);
+}
+my ($FG, $DIM, $DIM2, $GREEN, $YELLOW, $RED, $WHITE) = map { C($_) } ('#abb2bf', '#5c6370', '#7f848e', '#98c379', '#e5c07b', '#e06c75', '#e6e8ec');
+my $PANEL = C('#23262d');
+sub clamp { my ($x, $a, $b) = (@_, 0, 1); $x < $a ? $a : $x > $b ? $b : $x }
+sub ease { 1 - (1 - clamp($_[0])) ** 3 }
+sub floor { POSIX::floor($_[0]) }
+
+# ----------------------------------------------------------------------------------------------- canvas
+# Pixels: W x H with H = rows * 2. Text: one entry per cell, [glyph, fg, bg], over the pixels.
+my ($W, $H, @P, @T);
+sub px {
+  my ($x, $y, $c) = @_;
+  $x = floor($x); $y = floor($y);
+  return if $x < 0 || $y < 0 || $x >= $W || $y >= $H;
+  $P[$y * $W + $x] = $c;
+}
+sub rect { my ($x, $y, $w, $h, $c) = @_; for my $j (0 .. $h - 1) { px($x + $_, $y + $j, $c) for 0 .. $w - 1 } }
+sub disk {
+  my ($cx, $cy, $r, $c) = @_;
+  for my $y (floor($cy - $r) .. floor($cy + $r)) {
+    for my $x (floor($cx - $r) .. floor($cx + $r)) { px($x, $y, $c) if ($x - $cx + .5) ** 2 + ($y - $cy + .5) ** 2 <= $r * $r }
+  }
+}
+sub line {
+  my ($x0, $y0, $x1, $y1, $c, $th) = @_;
+  my $n = int(sqrt(($x1 - $x0) ** 2 + ($y1 - $y0) ** 2) * 2) + 1;
+  for my $i (0 .. $n) {
+    my ($x, $y) = ($x0 + ($x1 - $x0) * $i / $n, $y0 + ($y1 - $y0) * $i / $n);
+    $th > 1 ? disk($x, $y, $th / 2, $c) : px($x, $y, $c);
+  }
+}
+sub text {
+  my ($x, $y, $s, $fg, $bg) = @_;
+  $x = floor($x); $y = floor($y);
+  return if $y < 0 || $y >= $ROWS;
+  my $i = 0;
+  for my $ch (split //, $s) { my $xx = $x + $i++; $T[$y * $COLS + $xx] = [$ch, $fg, $bg] if $xx >= 0 && $xx < $COLS }
+}
+
+# A 5 x 7 pixel font for the name: letters, digits and the dash.
+my %F5 = (
+  a => '.###.#...##...#######...##...##...#', b => '####.#...##...#####.#...##...#####.', c => '.###.#...##....#....#....#...#.###.',
+  d => '####.#...##...##...##...##...#####.', e => '######....#....####.#....#....#####', f => '######....#....####.#....#....#....',
+  g => '.###.#...##....#.####...##...#.####', h => '#...##...##...#######...##...##...#', i => '.###...#....#....#....#....#...###.',
+  j => '..###...#....#....#....#.#..#..##..', k => '#...##..#.#.#..##...#.#..#..#.#...#', l => '#....#....#....#....#....#....#####',
+  m => '#...###.###.#.##.#.##...##...##...#', n => '#...##...###..##.#.##..###...##...#', o => '.###.#...##...##...##...##...#.###.',
+  p => '####.#...##...#####.#....#....#....', q => '.###.#...##...##...##.#.##..#..##.#', r => '####.#...##...#####.#.#..#..#.#...#',
+  s => '.#####....#.....###.....#....#####.', t => '#####..#....#....#....#....#....#..', u => '#...##...##...##...##...##...#.###.',
+  v => '#...##...##...##...##...#.#.#...#..', w => '#...##...##...##.#.##.#.##.#.#.#.#.', x => '#...##...#.#.#...#...#.#.#...##...#',
+  y => '#...##...#.#.#...#....#....#....#..', z => '#####....#...#...#...#...#....#####', 0 => '.###.#...##..###.#.###..##...#.###.',
+  1 => '..#...##....#....#....#....#...###.', 2 => '.###.#...#....#...#...#...#...#####', 3 => '####.....#....#.###.....#....#####.',
+  4 => '...#...##..#.#.#..#.#####...#....#.', 5 => '######....####.....#....##...#.###.', 6 => '.###.#....#....####.#...##...#.###.',
+  7 => '#####....#...#...#...#....#....#...', 8 => '.###.#...##...#.###.#...##...#.###.', 9 => '.###.#...##...#.####....#....#.###.',
+  '-' => '...............#####...............',
+);
+sub pwidth { length($_[0]) * 6 - 1 }
+sub ptext {
+  my ($x, $y, $s, $c) = @_;
+  my $cx = floor($x);
+  for my $ch (split //, lc $s) {
+    my $g = $F5{$ch} // ('.' x 35);
+    for my $j (0 .. 6) { for my $i (0 .. 4) { px($cx + $i, $y + $j, $c) if substr($g, $j * 5 + $i, 1) eq '#' } }
+    $cx += 6;
+  }
+}
+
+# ----------------------------------------------------------------------------------------------- what the work says
+my @LABELS = ('Boat makes the sandbox', 'Rex and OneCLI go in', 'the vault connects', 'your Rex reaches it');
+my (@done_at, @msgs, $sbid, $result, $window, $why, $end_t);
+my ($lpos, $lbuf) = (0, '');
+sub read_log {
+  open(my $fh, '<:encoding(UTF-8)', $LOG) or return;
+  seek($fh, $lpos, 0);
+  local $/;
+  my $more = <$fh>;
+  $lpos = tell($fh);
+  close($fh);
+  return unless defined $more && length $more;
+  $lbuf .= $more;
+  while ($lbuf =~ s/^(.*?)\n//) {
+    my $l = $1;
+    if ($l =~ /^\s*✓\s+(.*?)\s+(\d+)\.(\d) s\s*$/) {
+      push @done_at, $2 + $3 / 10 if @done_at < 4;
+      $sbid = $1 if !defined $sbid && $l =~ /\(([A-Za-z0-9_-]+)\)/;
+    } elsif ($l =~ /^rex-sandbox: (.+)$/) {
+      push @msgs, $1;
+    }
+  }
+}
+sub slurp { open(my $f, '<', $_[0]) or return undef; local $/; my $s = <$f>; close $f; chomp $s if defined $s; $s }
+sub wrap {
+  my ($s, $w) = @_;
+  my (@out, $cur);
+  for my $word (split /\s+/, $s) {
+    if (!defined $cur) { $cur = $word }
+    elsif (length($cur) + 1 + length($word) <= $w) { $cur .= " $word" }
+    else { push @out, $cur; $cur = $word }
+    while (length($cur) > $w) { push @out, substr($cur, 0, $w); $cur = substr($cur, $w) }
+  }
+  push @out, $cur if defined $cur && length $cur;
+  return @out;
+}
+
+# ----------------------------------------------------------------------------------------------- layout
+# Wide tab: the door on the left, the words on the right. Narrow (a phone): the door above the words. Too
+# small for a door: the words alone.
+my %L;
+sub layout {
+  %L = ();
+  ($W, $H) = ($COLS, $ROWS * 2);
+  my $wide = $COLS >= 96 && $ROWS >= 20;
+  if ($wide) {
+    my $r = floor($H / 2) - 6;
+    my $r2 = floor(($W - 52) / 2) - 6;
+    $r = $r2 if $r2 < $r;
+    $r = 34 if $r > 34;
+    if ($r >= 9) {
+      my $cx = $r + 9;
+      my $f = $r + 5;
+      %L = (door => 1, R => $r, cx => $cx, cy => floor($H / 2), F => $f, col => floor($cx + $f + 6),
+        top => floor((floor($H / 2) - $f) / 2) + 2);
+    }
+  }
+  if (!%L) {
+    # Under the door: the name (4 rows), a line, the steps (4), and up to 8 lines of words, 36 pixels.
+    my $r = floor($COLS / 2) - 7;
+    my $r2 = floor(($H - 50) / 2);
+    $r = $r2 if $r2 < $r;
+    $r = 30 if $r > 30;
+    if ($r >= 8) {
+      my $f = $r + 5;
+      %L = (door => 1, R => $r, cx => floor($W / 2), cy => $f + 2, F => $f, col => 2, top => floor(($f * 2 + 2) / 2) + 2);
+    } else {
+      %L = (door => 0, col => 2, top => 1);
+    }
+  }
+  $L{w} = $COLS - $L{col} - 2;
+  $L{w} = 46 if $L{w} > 46;
+  $L{bl} = floor(($L{R} // 0) / 4 + .5);
+  $L{bw} = ($L{R} // 0) > 24 ? 2 : 1;
+  $L{static} = undef;
+}
+
+# The wall, the frame and the shut door do not move: drawn once per size.
+sub draw_wall {
+  for my $y (0 .. $H - 1) {
+    my $off = floor($y / 4) % 2 ? 4 : 0;
+    for my $x (0 .. $W - 1) {
+      $P[$y * $W + $x] = ($y % 4 == 3 || ($x + $off) % 9 == 8) ? C('#1b1e24') : (($x * 7 + $y * 3) % 11 ? C('#23262d') : C('#25292f'));
+    }
+  }
+  return unless $L{door};
+  my ($cx, $cy, $f) = @L{qw(cx cy F)};
+  for my $y ($cy - $f .. $cy + $f) {
+    for my $x ($cx - $f .. $cx + $f) {
+      my $e = abs($x - $cx) > abs($y - $cy) ? abs($x - $cx) : abs($y - $cy);
+      px($x, $y, $e > $f - 3 ? (($x - $cx) + ($y - $cy) < 0 ? C('#4b5263') : C('#2f343d')) : C('#0b0d10'));
+    }
+  }
+}
+sub draw_door { # how far open, 0 to 1
+  my ($open) = @_;
+  my ($cx, $cy, $r0) = @L{qw(cx cy R)};
+  my $sx = cos($open * 3.14159265 / 2);
+  my $hinge = $cx - $r0;
+  if ($open > 0) {
+    for my $y ($cy - $r0 .. $cy + $r0) {
+      for my $x ($cx - $r0 .. $cx + $r0) {
+        my $d = sqrt(($x - $cx) ** 2 + ($y - $cy) ** 2);
+        px($x, $y, mix(C('#07090c'), C('#0e2416'), clamp(1 - $d / $r0) * $open)) if $d <= $r0;
+      }
+    }
+  }
+  return $sx if $sx <= 0.03;
+  for my $y ($cy - $r0 .. $cy + $r0) {
+    for my $x ($hinge .. $cx + $r0) {
+      my ($dx, $dy) = ($x - $cx, $y - $cy);
+      my $r = sqrt($dx * $dx + $dy * $dy);
+      next if $r > $r0;
+      my $light = (-$dx - $dy) / ($r + 0.001);
+      my $c;
+      if ($r > $r0 - 2.6) { $c = mix(C('#5b6270'), $light > 0 ? C('#d5dce6') : C('#262a32'), abs($light) * 0.6) }
+      elsif (abs($r - $r0 * 0.72) < 0.7) { $c = C('#3a404b') }
+      else { $c = mix(C('#7d8695'), $light > 0 ? C('#aeb6c2') : C('#4e5562'), clamp(abs($light) * 0.45 + 0.04 * sin($r * 1.9))) }
+      px(floor($hinge + ($x - $hinge) * $sx + .5), $y, $open > 0 ? mix($c, 0, $open * 0.55) : $c);
+    }
+  }
+  for my $q (0 .. 11) {
+    my $a = $q * 3.14159265 / 6;
+    px($hinge + ($cx + cos($a) * ($r0 - 1.4) - $hinge) * $sx, $cy + sin($a) * ($r0 - 1.4), C('#dfe5ec'));
+  }
+  return $sx;
+}
+
+# ----------------------------------------------------------------------------------------------- one frame
+my $SPIN = '⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏';
+my ($theta, $wheel_v) = (0, 0.9);
+sub frame {
+  my ($t, $dt) = @_;
+  my $failed = defined $result && $result ne 'tab' && $result ne 'ready';
+  my $stopping = !$failed && $alive && (defined $stop_t || grep { /^removing what was made/ } @msgs);
+  my $ok = defined $result && $result eq 'tab';
+  my $done = @done_at;
+  my $open = $ok ? ease(($t - $end_t) / 0.9) : 0;
+  my $locking = $stopping || $failed;
+  # When the work stops, the door locks again: every bolt slides back out.
+  $L{lock_t} //= $t if $locking;
+  my $relock = $locking ? clamp(($t - $L{lock_t}) / 0.4) : 0;
+
+  if ($open > 0 || !$L{static}) {
+    draw_wall();
+    my $sx = $L{door} ? draw_door($open) : 0;
+    $L{sx} = $sx;
+    $L{static} = [@P] if $open == 0;
+  } else {
+    @P = @{$L{static}};
+  }
+  @T = ();
+  my $sx = $L{sx} // 1;
+  if ($L{door}) {
+    my ($cx, $cy, $r0, $f, $bl, $bw) = @L{qw(cx cy R F bl bw)};
+    my $hinge = $cx - $r0;
+    my $tx = sub { $hinge + ($_[0] - $hinge) * $sx };
+    my $led = $ok || (defined $result && $result eq 'ready') ? $GREEN : $locking ? $RED
+      : $done == 3 ? (sin($t * 8) > 0 ? $YELLOW : C('#5a4a20')) : $RED;
+    # The light, in the frame's top right corner, where no bolt reaches.
+    rect($cx + $f - 8, $cy - $f + 1, 5, 1, $led);
+    if ($sx > 0.03) {
+      my @ang = (-3.14159265 / 2, 0, 3.14159265 / 2, 3.14159265);
+      for my $i (0 .. 3) {
+        my $q = $i < $done ? clamp(($t - $L{"seen$i"}) / 0.35) : 0;
+        $q = 1 - $relock if $q > 1 - $relock;
+        my $ext = $bl * (1 - $q);
+        my $a = $ang[$i];
+        for (my $r = $r0 - 1; $r < $r0 - 1 + $ext; $r++) {
+          for my $w (-$bw .. $bw) {
+            my ($bx, $by) = ($cx + cos($a) * $r - sin($a) * $w, $cy + sin($a) * $r + cos($a) * $w);
+            px($tx->($bx), $by, $w == -$bw ? C('#f0c75e') : C('#c99a2e'));
+          }
+        }
+        if ($i < $done && !$locking && $t - $L{"seen$i"} < 0.3) {
+          for my $s (0 .. 7) {
+            my $b = $s * 0.8 + $t * 9;
+            px($tx->($cx + cos($a) * ($r0 + 2) + cos($b) * 3), $cy + sin($a) * ($r0 + 2) + sin($b) * 3, $WHITE);
+          }
+        }
+      }
+      my $target = $locking ? 0 : $done == 3 ? 3.4 : 0.9;
+      $wheel_v += ($target - $wheel_v) * clamp($dt * 3);
+      $theta += $wheel_v * $dt;
+      for my $q (0 .. 2) {
+        my $a = $theta + $q * 2.0944;
+        my ($ex, $ey) = ($cx + cos($a) * $r0 * 0.5, $cy + sin($a) * $r0 * 0.5);
+        line($tx->($cx), $cy, $tx->($ex), $ey, C('#c5ccd6'), $r0 > 24 ? 3 : 2);
+        disk($tx->($ex), $ey, $r0 / 13, C('#d4a017'));
+      }
+      disk($tx->($cx), $cy, $r0 / 6, C('#d4a017'));
+      disk($tx->($cx) - 1, $cy - 1, $r0 / 14, C('#f0c75e'));
+    }
+    if ($open > 0.4) {
+      # The shell behind the door, centered in the part of the doorway the door has left.
+      my $s = "$NAME:~\$ ";
+      my $left = $hinge + 2 * $r0 * $sx + 2;
+      my $x = floor(($left + $cx + $r0) / 2 - (length($s) + 1) / 2);
+      if ($x >= $left) {
+        my $row = floor($cy / 2);
+        text($x, $row, $s, $GREEN, C('#0b1a10'));
+        text($x + length($s), $row, floor($t * 3) % 2 ? '█' : ' ', $GREEN, C('#0b1a10'));
+      }
+    }
+  }
+
+  # The words
+  my ($col, $top, $w) = @L{qw(col top w)};
+  my @say;
+  if ($ok) { @say = ([$GREEN, "$NAME is ready"]) }
+  elsif (defined $result && $result eq 'ready') {
+    @say = ([$GREEN, "$NAME is ready, but its terminal did not open here."], [$DIM2, 'Open it from Sandbox: Sessions.'], [$FG, ''], [$FG, 'Press Enter to close this session.']);
+  } elsif ($failed || $stopping) {
+    $why = slurp($WHY) if !defined $why;
+    $why = undef if defined $why && !length $why;
+    my $reason = defined $why ? $why : defined $stop_t ? 'Stopped.' : $failed ? "$NAME was not made." : 'Stopping.';
+    push @say, map { [$RED, $_] } wrap($reason, $w);
+    # What the removal has done so far.
+    my @clean = grep { /^(OneCLI session ended|sandbox \S+ deleted|the sandbox \S+ could not be deleted)/ } @msgs;
+    push @say, [$FG, ''] if @clean;
+    for my $m (@clean) { my $c = $m =~ /could not/ ? $RED : $DIM2; push @say, map { [$c, $_] } wrap($m, $w) }
+    if ($failed) {
+      push @say, [$FG, ''];
+      push @say, [$DIM2, 'Nothing was left behind.'] unless grep { /could not/ } @clean;
+      push @say, [$FG, 'Press Enter to close this session.'];
+    } else {
+      push @say, [$YELLOW, 'Removing what was made' . ('.' x (floor($t * 3) % 4))];
+    }
+  } else {
+    @say = ([$DIM, 'Ctrl-C stops it and removes what was made']);
+    # Anything else the work said, such as a warning, under it.
+    my @other = grep { !/^removing what was made/ } @msgs;
+    @other = @other[-2 .. -1] if @other > 2;
+    push @say, [$FG, ''] if @other;
+    push @say, map { [$DIM2, $_] } map { wrap($_, $w) } @other;
+  }
+  # The name in big letters when they fit beside the door, with room under them for the steps and for the
+  # words of a failure (9 lines, or more when there are), so that "Press Enter" is never cut off.
+  my $row = $top;
+  my $room = 5 + 2 + 4 + 1 + (@say > 9 ? @say : 9);    # name, the line under it, the steps, a gap, the words
+  if (pwidth($NAME) <= $COLS - $col - 1 && $L{door} && $top + $room <= $ROWS) {
+    ptext($col, $top * 2, $NAME, $YELLOW);
+    $row = $top + 5;
+  } else {
+    strip($col, $row, $w);
+    text($col, $row, $NAME, $YELLOW, $PANEL);
+    $row += 2;
+  }
+  my $sub = defined $sbid ? "$sbid at Boat, with your OneCLI vault" : 'a sandbox at Boat, with your OneCLI vault';
+  $sub = substr($sub, 0, $w) if length $sub > $w;
+  strip($col, $row, $w);
+  text($col, $row, $sub, $DIM2, $PANEL);
+  $row += 2;
+  for my $i (0 .. 3) {
+    my ($mark, $mc, $tc, $time) = ('·', $DIM, $DIM, '');
+    if ($i < $done) { ($mark, $mc, $tc, $time) = ('✓', $GREEN, $FG, sprintf('%.1f s', $done_at[$i])) }
+    elsif ($i == $done && ($locking || defined $result)) { ($mark, $mc, $tc) = ('✗', $RED, $RED) if !$ok }
+    elsif ($i == $done) { ($mark, $mc, $tc, $time) = (substr($SPIN, floor($t * 12) % 10, 1), $YELLOW, $FG, sprintf('%.1f s', $t)) }
+    my $label = $LABELS[$i];
+    $label = substr($label, 0, $w - 10) if length($label) > $w - 10;
+    strip($col, $row, $w);
+    text($col, $row, $mark, $mc, $PANEL);
+    text($col + 2, $row, $label, $tc, $PANEL);
+    text($col + $w - length($time), $row, $time, $i < $done ? $DIM : $YELLOW, $PANEL) if $time;
+    $row++;
+  }
+  $row++;
+  for my $s (@say) {
+    last if $row >= $ROWS;
+    strip($col, $row, $w);
+    text($col, $row, $s->[1], $s->[0], $PANEL);
+    $row++;
+  }
+}
+sub strip { my ($col, $row, $w) = @_; text($col - 1, $row, ' ' x ($w + 2), $FG, $PANEL) }
+
+# ----------------------------------------------------------------------------------------------- output
+my @prev;
+sub flush {
+  my $out = $winch ? "\e[0m\e[H\e[2J\e[3J" : '';
+  @prev = () if $winch;
+  $winch = 0;
+  my ($cf, $cb, $cr, $cc) = (-1, -1, -1, -1);
+  for my $y (0 .. $ROWS - 1) {
+    for my $x (0 .. $COLS - 1) {
+      my $i = $y * $COLS + $x;
+      my ($g, $f, $b);
+      if (my $t = $T[$i]) { ($g, $f, $b) = @$t }
+      else {
+        my ($top, $bot) = ($P[2 * $y * $W + $x] // 0, $P[(2 * $y + 1) * $W + $x] // 0);
+        if ($top == $bot) { ($g, $f, $b) = (' ', -1, $top) } else { ($g, $f, $b) = ('▀', $top, $bot) }
+      }
+      my $key = $f < 0 || $g eq ' ' ? " $b" : "$g$f,$b";
+      next if defined $prev[$i] && $prev[$i] eq $key;
+      $prev[$i] = $key;
+      $out .= "\e[" . ($y + 1) . ';' . ($x + 1) . 'H' if $cr != $y || $cc != $x;
+      my @sgr;
+      push @sgr, sprintf('38;2;%d;%d;%d', $f >> 16 & 255, $f >> 8 & 255, $f & 255) if $g ne ' ' && $f >= 0 && $f != $cf;
+      push @sgr, sprintf('48;2;%d;%d;%d', $b >> 16 & 255, $b >> 8 & 255, $b & 255) if $b != $cb;
+      $out .= "\e[" . join(';', @sgr) . 'm' if @sgr;
+      $cf = $f if $g ne ' ' && $f >= 0;
+      $cb = $b;
+      $out .= $g;
+      ($cr, $cc) = ($y, $x + 1);
+    }
+  }
+  return unless length $out;
+  $out = "\e[?2026h$out\e[?2026l";
+  utf8::encode($out);
+  while (length $out) {
+    my $n = syswrite(STDOUT, $out);
+    if (!defined $n) { next if $!{EINTR} || $!{EAGAIN}; stop_work(); POSIX::_exit(129) }
+    substr($out, 0, $n) = '';
+  }
+}
+
+# ----------------------------------------------------------------------------------------------- the loop
+syswrite(STDOUT, "\e]0;Starting $NAME\a\e[?25l\e[?7l");
+my $t0 = time;
+my $last = $t0;
+my $waited;
+while (1) {
+  my $now = time;
+  my ($t, $dt) = ($now - $t0, $now - $last);
+  $last = $now;
+  if ($winch) { size(); layout(); }
+  read_log();
+  $L{"seen$_"} //= $t for 0 .. $#done_at;
+  $stop_t = $t if defined $stop_t && $stop_t < 0;
+  if ($alive && waitpid($pid, WNOHANG) == $pid) {
+    $alive = 0;
+    read_log();
+    $end_t = $t;
+    my $st = slurp($STATUS) // 'failed';
+    ($result, $window) = split ' ', $st;
+    $why = slurp($WHY);
+    $why = undef if defined $why && !length $why;
+    $L{"seen$_"} //= $t for 0 .. $#done_at;
+  }
+  frame($t, $dt);
+  flush();
+  if (defined $result && $result eq 'tab' && $t - $end_t > 1.2) { restore(); exit 0 }
+  $waited = $t if defined $result && $result ne 'tab' && !defined $waited;
+  exit 1 if defined $waited && $t - $waited > 600;
+  # Wait for the next frame, or for a key: Enter closes the session once it is over.
+  my $timeout = 0.05 - (time - $now);
+  $timeout = 0.005 if $timeout < 0.005;
+  if (!$keys_eof) {
+    my $rin = '';
+    vec($rin, fileno(STDIN), 1) = 1;
+    if (select(my $rout = $rin, undef, undef, $timeout) > 0) {
+      my $n = sysread(STDIN, my $k, 64);
+      if (!$n) { $keys_eof = 1 if defined $n }
+      elsif (defined $waited && $k =~ /[\r\n]/) { restore(); exit 1 }
+    }
+  } else {
+    select(undef, undef, undef, $timeout);
+  }
+}

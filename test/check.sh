@@ -37,3 +37,7 @@ check default '' '^sandbox_[a-z]+$' '^Sandbox: ' 0
 check keys 'keys = { new = "cmd+shift+n", sessions = "cmd+shift+b" }' '^sandbox_[a-z]+$' '^Sandbox: ' 2
 check label 'label = "Work Mac"' '^sandbox_work_mac_[a-z]+$' '^Sandbox %(Work Mac%): ' 0
 check options 'vault = "work", services = "github", size = "small", idle_minutes = 30' '^sandbox_[a-z]+$' '^Sandbox: ' 0
+
+# The door that New Session's tab draws: it compiles, with warnings on.
+perl -wc "$here/bin/rex-sandbox-door" 2>&1 | grep -q 'syntax OK' || { perl -wc "$here/bin/rex-sandbox-door"; echo "FAIL (door): perl -wc" >&2; exit 1; }
+echo "ok (door): perl -wc"
