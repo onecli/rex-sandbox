@@ -1,5 +1,5 @@
 #!/bin/sh
-# Loads rex_sandbox.lua into a throwaway Rex config and checks that its four actions load without errors,
+# Loads rex_sandbox.lua into a throwaway Rex config and checks that its two actions load without errors,
 # with the right names and titles. Changes nothing in your own config and makes no sandbox.
 set -eu
 here=$(cd "$(dirname "$0")/.." && pwd)
@@ -24,9 +24,9 @@ require("rex_sandbox").setup{ $2 }
 rex.action = real
 EOF
   out=$("$rex" config check "$tmp/init.lua") || { echo "$out"; echo "FAIL ($1): the config has errors" >&2; exit 1; }
-  echo "$out" | grep -q '^actions: 4$' || { echo "$out"; echo "FAIL ($1): expected 4 actions" >&2; exit 1; }
+  echo "$out" | grep -q '^actions: 2$' || { echo "$out"; echo "FAIL ($1): expected 2 actions" >&2; exit 1; }
   echo "$out" | grep -q "^bindings: $5\$" || { echo "$out"; echo "FAIL ($1): expected $5 bindings" >&2; exit 1; }
-  echo "ok ($1): 4 actions, $5 bindings"
+  echo "ok ($1): 2 actions, $5 bindings"
 }
 
 check default '' '^sandbox_[a-z]+$' '^Sandbox: ' 0

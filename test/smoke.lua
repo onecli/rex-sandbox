@@ -2,13 +2,15 @@
 -- instead of a person, and runs one action. It shows what the action asked, what it would tell the Rex app
 -- to do, and what it answered.
 --
---   rex do test/smoke.lua plugin=$PWD/rex_sandbox.lua action=list
+--   rex do test/smoke.lua plugin=$PWD/rex_sandbox.lua action=sessions    -- the picker, cancelled at once
 --   rex do test/smoke.lua plugin=... action=new name=demo
 --   rex do test/smoke.lua plugin=... action=new input=demo            -- the name typed into the prompt
+--   rex do test/smoke.lua plugin=... action=sessions name=demo        -- open demo, as a script would
 --   rex do test/smoke.lua plugin=... action=sessions picks=demo,open  -- pick a session, then what to do
 --   rex do test/smoke.lua plugin=... action=sessions picks=demo,delete,delete
 --
--- action=list changes nothing. The others really make, wake, stop or delete sandboxes.
+-- action=sessions with no picks and no name changes nothing. The others really make, wake, stop or delete
+-- sandboxes.
 local a = rex.args
 assert(a.plugin, "pass plugin=/path/to/rex_sandbox.lua")
 
@@ -42,11 +44,14 @@ local M = dofile(a.plugin)
 M.setup{ cli = a.cli or "rex-sandbox", vault = a.vault, idle_minutes = a.idle }
 rex.action = real_action
 
-for _, n in ipairs({ "sandbox_new", "sandbox_sessions", "sandbox_list", "sandbox_open" }) do
+for _, n in ipairs({ "sandbox_new", "sandbox_sessions" }) do
   assert(actions[n], "missing action " .. n)
 end
+local count = 0
+for _ in pairs(actions) do count = count + 1 end
+assert(count == 2, "expected 2 actions, got " .. count)
 if not a.action then
-  print("ok: 4 actions defined")
+  print("ok: 2 actions defined")
   return
 end
 local ok, res = pcall(actions["sandbox_" .. a.action].run, {}, { name = a.name })

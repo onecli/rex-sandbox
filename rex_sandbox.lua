@@ -175,12 +175,17 @@ function M.setup(opts)
     end,
   }
 
+  -- From a script: `rex do sandbox_sessions name=work` opens that session, waking it first, with no picker
+  -- (`rex do -C <client> …` names the app to open it in when none is in front). `rex-sandbox list --json`
+  -- lists them. Rex shows every action in the app's palette, so there are no actions for scripts only.
   rex.action{
     name = PREFIX .. "sessions",
     title = TITLE .. "Sessions…",
     category = cfg.category,
     keywords = "sandbox cloud boat onecli open wake sleep delete box",
-    run = function()
+    args = { name = "string" },
+    run = function(ctx, args)
+      if args and args.name and args.name ~= "" then return open(args.name) end
       local list = run({ "list", "--json" }, 20)
       local items = {
         { id = "__new__", title = "+ New session…", subtitle = "A fresh sandbox with vault access", icon = "plus" },
@@ -235,26 +240,6 @@ function M.setup(opts)
           run({ "delete", choice, "--yes" }, 28)
         end
       end
-    end,
-  }
-
-  -- For scripts. `rex do sandbox_list` needs no app. `rex do -C <client> sandbox_open name=work` wakes a
-  -- session and opens it in that app (Rex wants to know which app when none is in front). No picker.
-  rex.action{
-    name = PREFIX .. "list",
-    title = TITLE .. "List (for scripts)",
-    category = cfg.category,
-    run = function() return run({ "list", "--json" }, 20) end,
-  }
-
-  rex.action{
-    name = PREFIX .. "open",
-    title = TITLE .. "Open by name (for scripts)",
-    category = cfg.category,
-    args = { name = "string" },
-    run = function(ctx, args)
-      if not (args and args.name and args.name ~= "") then error("rex-sandbox: say which session: name=<name>", 0) end
-      return open(args.name)
     end,
   }
 

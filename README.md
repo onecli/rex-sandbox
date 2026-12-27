@@ -85,7 +85,8 @@ runs in the sandbox, so the `rex` command reaches it like any session of yours. 
 on the sandbox's Rex server, which is a Rex host with the session's name:
 `rex -S api-fix ls`, `rex -S api-fix send -s api-fix 'make test'`.
 
-The actions can be run from a script: `rex do sandbox_new name=api-fix`, `rex do sandbox_list`.
+The actions can be run from a script: `rex do sandbox_new name=api-fix`, and `rex do sandbox_sessions
+name=api-fix` opens that session, waking it first, with no picker. For a list: `rex-sandbox list --json`.
 
 ### The Rex app
 
@@ -124,7 +125,13 @@ A small watcher runs inside each sandbox. It looks every 20 seconds.
   more than 5% of a CPU. The sandbox stays on.
 - **Idle for 15 minutes.** The sandbox stops. Your files, your Rex session and the vault session are kept.
 - **Closed for 10 minutes.** You closed the Rex session (its last tab). The watcher ends the vault session,
-  then stops the sandbox. If you wake it later it gets a new vault session and a new Rex session.
+  then stops the sandbox. If you wake it later it gets a new vault session and a new Rex session. With Rex
+  1.1 the 10 minutes start a minute after you close it in the app, because Rex keeps a closed session 60
+  seconds for its undo.
+
+Closing a session never deletes its sandbox. **Sandbox: Sessions…** lists your sandboxes, not your open
+Rex sessions, so a closed one stays there with its files, awake until the watcher stops it and asleep after.
+Pick it there to open it again, or to delete it for good.
 
 **How a sandbox comes back depends on how long it slept.** That is Boat's doing, and these are the times
 we saw, not a promise of Boat's. Woken within a few minutes (4, 6 and 8 minutes in our tests), it is the
@@ -291,7 +298,7 @@ sequenceDiagram
   something knocking on a stopping sandbox's ssh port every few seconds, the stop took 2 to 5 minutes in our
   tests. That is why rex-sandbox never lets a connection through to a sandbox Boat does not call awake.
 - **Where sandboxes run is Boat's choice.** `boat new` has no region setting. In our tests sandboxes landed
-  in Tokyo and in Europe (France, the Netherlands, Poland, Germany, Lithuania). From a computer in Israel
+  in Tokyo and in Europe (France, the Netherlands, Poland, Germany, Lithuania). From our test computer
   the ones in Tokyo were a third of a second away for every round trip, the ones in Europe 65 to 85 ms.
   Every step of a connection is a round trip, so the distance decides most of what you feel: opening an ssh
   connection took 2.5 to 3 seconds to Tokyo and 0.7 to Amsterdam, Rex connecting to a session 3.5 to 4.2
@@ -338,8 +345,8 @@ side was run on a new account, and on a new vault of an account in production.
   `wake` (3.5 seconds) and `delete`.
 - **Installed on a Mac, with the Rex app running** (26 December): the installer on the real home folder
   (the ssh config kept every byte below the new first line), then the Mac's own Rex server, which the app
-  starts with a short `PATH`, ran the actions: `sandbox_new` in 6.3 seconds, `sandbox_open` on a sleeping
-  session in 4.1, `sandbox_list`. `ssh api-fix.rex-sandbox` worked through the Include line. The Mac's
+  starts with a short `PATH`, ran the actions: `sandbox_new` in 6.3 seconds, opening a sleeping session by
+  name in 4.1, and the list. `ssh api-fix.rex-sandbox` worked through the Include line. The Mac's
   `rex` command connected to a new session at the first try (5.5 seconds), typed a command into its
   terminal and read the answer from its screen, with a call through the vault in it (200). After a sleep
   and a wake a counting loop in that terminal carried on.
@@ -396,7 +403,7 @@ side was run on a new account, and on a new vault of an account in production.
 - A changed host key: ssh refused, `wake` repaired it. A wrong recorded address: the next ssh corrected it.
 - A sandbox deleted behind the tool's back: `list` says gone, `delete` cleans up.
 - A session from a saved image, and a custom setup script.
-- All four plugin actions through the Rex server, and the session picker with scripted answers
+- The plugin's actions through the Rex server, and the session picker with scripted answers
   ([`test/smoke.lua`](test/smoke.lua)): open, sleep, delete, and cancelling at each question.
 
 In the Rex app (27 December, app 1.0.1): **Sandbox: New Session** from the palette made a session, twice,
