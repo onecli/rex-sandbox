@@ -20,8 +20,9 @@ be added (see [Another provider](#another-provider)).
 
 > **Status: new.** Every command and every action below was run live against Boat and OneCLI: from a Linux
 > machine in the role of your computer, set up from nothing by this README, and installed on a Mac, through
-> that Mac's own Rex server with the Rex app running. Not seen yet: the palette inside the Rex app, the app's
-> window showing the sandbox, and a phone. See [What was tested](#what-was-tested).
+> that Mac's own Rex server with the Rex app running. **Known gap:** the Rex app (1.0.1) does not
+> show a new session yet. See [The Rex app](#the-rex-app). Not seen yet: a phone. See
+> [What was tested](#what-was-tested).
 
 ## What you need
 
@@ -80,11 +81,20 @@ rex-sandbox doctor               # check the setup, and list leftovers
 A session is a Rex host with the session's name, so the `rex` command reaches it too:
 `rex -S api-fix ls`, `rex -S api-fix send -s api-fix 'make test'`.
 
-The actions can be run from a script: `rex do sandbox_new name=api-fix`, `rex do sandbox_list`. A script
-is not the app, so the last step, asking the app to show the session, needs the app's Remote Control
-setting, which is off unless you turned it on. Without it the session is made all the same, and Rex says
-that the app did not take the request. Rex's own description says an action picked inside the app needs
-no such setting. That is the part not seen yet (see [What was tested](#what-was-tested)).
+The actions can be run from a script: `rex do sandbox_new name=api-fix`, `rex do sandbox_list`.
+
+### The Rex app
+
+The palette's actions work: the sandbox is made and connected to the vault. The app does not show it yet.
+The app shows only the remote hosts you added inside the app, and the plugin adds each session to Rex's
+host list from the command line, which the app does not read (Rex's docs: "`rex hosts` today is CLI-only").
+The plugin's last step, asking the app to connect, is skipped by the app, and its log says so:
+`Skipped client.host.connect … it isn't available here`.
+
+Until that changes, add the session in the app once: **Add Remote Host…** in the palette, with the
+address `ssh://api-fix.rex-sandbox/run/user/1000/rex/server.sock` (your session's name in place of
+`api-fix`). Rex 1.1, in preview now, lets a session's tab run on another host, which would show the
+sandbox as a session of your own computer with no step of yours.
 
 Inside a session nothing is special. The vault is already connected:
 
@@ -364,10 +374,10 @@ side was run on a new account, and on a new vault of an account in production.
 - All four plugin actions through the Rex server, and the session picker with scripted answers
   ([`test/smoke.lua`](test/smoke.lua)): open, sleep, delete, and cancelling at each question.
 
-Not tested yet: the palette inside the Rex app (its name box and its pickers), the app's window showing
-the sandbox after it connects, and a phone. The actions were run from a shell, and the app there had its
-Remote Control setting off, so it did not take the request to connect. Also not tested: how a particular
-coding agent's idle screen looks to the watcher.
+In the Rex app (27 December, app 1.0.1): **Sandbox: New Session** from the palette made a session, twice,
+and the app showed neither (see [The Rex app](#the-rex-app)). Not tested yet: the app's window showing a
+sandbox added by hand with **Add Remote Host…**, a phone, and how a particular coding agent's idle screen
+looks to the watcher.
 
 ## Another provider
 
