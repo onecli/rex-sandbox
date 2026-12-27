@@ -8,6 +8,8 @@
 #   rex-sandbox delete <name>    end its OneCLI session and delete the sandbox
 #   rex-sandbox doctor           check that everything it needs is here and signed in
 #   rex-sandbox connect <name>   (used by ssh) carry one connection to the sandbox. Never wakes it
+#   rex-sandbox tabs [--start]   (started by the plugin) keep every terminal of a sandbox's session in it
+#   rex-sandbox state <name>     awake, asleep, starting or gone, as the provider says
 #
 # Add --json to new, list and wake for one JSON answer on standard output.
 # Settings come from flags, then REX_SANDBOX_* variables, then ~/.config/rex-sandbox/config (KEY=value lines).
@@ -451,11 +453,13 @@ start_in_tab() { # name [options of new...]
     [$ENV | to_entries[] | select(.key | test("^REX_SANDBOX_[A-Z_]+$")) | select(.key | startswith("REX_SANDBOX_TAB_") | not)
       | "\(.key)=\(.value)"] as $e
     | (if ($e | length) > 0 then ["/usr/bin/env"] + $e else [] end) + [$self, "new", $n] + $o + ["--tab-of", $s]')
-  r=$("$REX" api call session.new_window "$(jq -cn --arg s "$sid" --argjson c "$cmd" \
-    '{session_id: $s, focus: true, layout: {block: {flavor: "com.superlogical.terminal.shell", options: {shell: "none", command: $c}}}}')" 2>&1) || {
+  r=$("$REX" api call session.new_window "$(jq -cn --arg s "$sid" --argjson c "$cmd" --arg l "Starting $name" \
+    '{session_id: $s, focus: true, layout: {block: {flavor: "com.superlogical.terminal.shell", label: $l, options: {shell: "none", command: $c}}}}')" 2>&1) || {
     "$REX" kill "$sid" >/dev/null 2>&1
     die "Rex did not open the tab that makes $name: $(printf '%s' "$r" | tail -1)"
   }
+  # Terminals opened later in this session run in the sandbox (tabs). Its label keeps this one here.
+  "$SELF" tabs --start
   if [ -n "$JSON" ]; then jq -cn --arg n "$name" --arg s "$sid" '{name: $n, session_id: $s, starting: true}'
   else echo "$name is being made in the Rex session $name"; fi
 }
@@ -766,8 +770,8 @@ cmd_list() {
 }
 
 cmd_wake() {
-  local name="" t0 id sid state host port was i tmp why renewed=false wpid="" ipid visited="" after=0 tabs tpid hid address rsid=""
-  for a in "$@"; do case "$a" in --json) JSON=1 ;; *) name=$a ;; esac; done
+  local name="" t0 id sid state host port was i tmp why renewed=false wpid="" ipid visited="" after=0 tabs tpid hid address rsid="" here=""
+  for a in "$@"; do case "$a" in --json) JSON=1 ;; --into-tab) here=1 ;; *) name=$a ;; esac; done
   [ -n "$name" ] || die "usage: rex-sandbox wake <name>"
   have_session "$name"
   t0=$(now_ms)
@@ -863,9 +867,12 @@ EOF
     hid=$(rex_host_id "$name" "$address")
     if [ -z "$hid" ]; then
       say "Rex here has no host $name, so its tab could not be opened"
+    elif [ -n "$here" ] && [ -n "${REX_BLOCK:-}" ]; then
+      rex_tab_here "$hid" || die "$name is awake, but its terminal did not open here"
     else
       rsid=$(rex_open_tab "$name" "$hid") || rsid=""
     fi
+    "$SELF" tabs --start
   fi
   if [ -n "$JSON" ]; then
     jq -cn --arg name "$name" --arg id "$id" --arg was "$was" --arg host "$name.rex-sandbox" --arg rsid "$rsid" \
@@ -875,6 +882,33 @@ EOF
   else
     if [ "$renewed" = true ]; then echo "$name is awake (was $was), with a new vault session"; else echo "$name is awake (was $was)"; fi
   fi
+}
+
+# A terminal on host <hostid> in this terminal's place ($REX_BLOCK, which Rex sets in its terminals): beside
+# it, so that it takes its place when this one ends. The server reaches a new host on first use, and after a
+# wake its old connection to the sandbox can still be the one that failed (409, "Connection closed"), so any
+# refusal is tried again, for 20 seconds.
+rex_tab_here() { # hostid
+  local r t0
+  t0=$(now_ms)
+  while :; do
+    r=$("$REX" api call -s "$REX_BLOCK" session.new_split "$(jq -cn --arg b "$REX_BLOCK" --arg h "$1" \
+      '{anchor_id: $b, direction: "horizontal", side: "after", focus: true, layout: {block: {flavor: "com.superlogical.terminal.shell", host: $h}}}')" 2>&1) && return 0
+    [ $(($(now_ms) - t0)) -gt 20000 ] && { say "Rex did not open the tab: $(printf '%s' "$r" | tr -s '\n' ' ' | tail -c 200)"; return 1; }
+    sleep 0.3
+  done
+}
+
+# The tab that "tabs" puts in place of a terminal opened on this computer in the session of a sandbox that is
+# asleep: it wakes the sandbox, a terminal in the sandbox takes its place, and it ends, so Rex closes it.
+cmd_wake_here() { # name
+  local name=$1
+  printf '\033]0;Waking %s\007\033[H\033[2J\033[3J' "$name"
+  printf 'This tab runs in %s, which is asleep. Waking it. Ctrl-C stops.\n\n' "$name"
+  "$SELF" wake "$name" --into-tab && exit 0
+  printf '\nPress Enter to close this tab.'
+  read -r -t 600 _
+  exit 1
 }
 
 # ------------------------------------------------------------------------------------------ sleep, delete
@@ -909,6 +943,47 @@ cmd_delete() {
   use_rex && "$REX" hosts remove "$name" >/dev/null 2>&1
   rm -f "$(session_file "$name")" "$STATE/sessions/$name.refused" "$STATE/ssh.d/$name.conf" "$STATE/known_hosts.d/$name"
   echo "$name is deleted"
+}
+
+# --------------------------------------------------------------------------------------------------- tabs
+
+# Every terminal opened in a sandbox's Rex session runs in that sandbox (bin/rex-sandbox-tabs.lua, which
+# rex do runs and keeps running). A tab made without a host, such as one from the app's New Tab, would run on
+# this computer. One runs per Rex server, while that server has a sandbox's session, and "tabs --start"
+# starts it in the background when it is not running: the plugin does so when Rex loads its config, and New
+# Session and wake do too. With a Rex older than 1.1 there are no such tabs, and nothing runs. One per server:
+# the one that runs holds a lock on a file for as long as it runs (perl's flock, kept open across exec, and
+# let go by the system when it ends, so a crash leaves nothing to clean up).
+tabs_lockfile() { echo "$STATE/tabs.$(printf '%s' "${REX_SERVER:-default}" | cksum | cut -d' ' -f1).lock"; }
+tabs_running() {
+  perl -MFcntl=:flock -e 'open(my $f, ">>", shift) or exit 1; exit(flock($f, LOCK_EX | LOCK_NB) ? 1 : 0)' "$(tabs_lockfile)"
+}
+cmd_tabs() {
+  local i
+  command -v perl >/dev/null 2>&1 || die "tabs needs perl"
+  case "${1:-}" in
+    --start)
+      tabs_running && return 0
+      detached "$SELF" tabs </dev/null >>"$STATE/tabs.log" 2>&1 &
+      return 0
+      ;;
+    --locked) ;;
+    *)
+      exec perl -MFcntl=:flock -e '$^F = 255; open(my $f, ">>", shift) or exit 1;
+        flock($f, LOCK_EX | LOCK_NB) or do { print STDERR "rex-sandbox: it already runs for this Rex server\n"; exit 0 };
+        exec @ARGV or exit 127' "$(tabs_lockfile)" "$SELF" tabs --locked
+      ;;
+  esac
+  # Started as Rex loads its config, the server may not answer yet.
+  for i in $(seq 1 60); do
+    "$REX" --autostart=false api call session.list >/dev/null 2>&1 && break
+    [ "$i" = 60 ] && die "no Rex server answers"
+    sleep 1
+  done
+  [ "$(host_tabs_probe)" = yes ] || { say "this Rex has no tabs on other hosts (Rex 1.1 or later has them)"; return 0; }
+  # The settings given to this command as variables go to the terminals it opens on this computer.
+  exec "$REX" --autostart=false "do" --all --timeout 15s "$ROOT/bin/rex-sandbox-tabs.lua" "state=$STATE" "self=$SELF" \
+    "env=$(jq -cn '$ENV | with_entries(select(.key | test("^REX_SANDBOX_[A-Z_]+$")) | select(.key | startswith("REX_SANDBOX_TAB_") | not))')"
 }
 
 # ------------------------------------------------------------------------------------------------ connect
@@ -1030,11 +1105,13 @@ cmd=${1:-help}
 case "$cmd" in
   new) cmd_new "$@" ;;
   list | ls) cmd_list "$@" ;;
-  wake | open) cmd_wake "$@" ;;
+  wake | open) case " $* " in *" --here "*) cmd_wake_here "${1:-}" ;; *) cmd_wake "$@" ;; esac ;;
   sleep | stop) cmd_sleep "$@" ;;
   delete | rm) cmd_delete "$@" ;;
   connect) cmd_connect "$@" ;;
+  state) have_session "${1:-}" && provider_info "$(field "$1" id)" | cut -d' ' -f1 ;;
+  tabs) cmd_tabs "$@" ;;
   doctor) cmd_doctor "$@" ;;
-  help | -h | --help) sed -n '2,13p' "$SELF" | sed 's/^# \{0,1\}//' ;;
+  help | -h | --help) sed -n '2,15p' "$SELF" | sed 's/^# \{0,1\}//' ;;
   *) die "unknown command $cmd. Try: rex-sandbox help" ;;
 esac

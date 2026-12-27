@@ -251,6 +251,13 @@ function M.setup(opts)
   for name, key in pairs(keys) do
     if key then rex.bind(key, PREFIX .. name) end
   end
+
+  -- Every terminal opened in a sandbox's session runs in the sandbox, also one from the app's New Tab, which
+  -- would run on this computer (rex-sandbox tabs). It is started as Rex loads this config, and outlives the
+  -- load. Only in a config (a rex do script has rex.args), and the command starts nothing before Rex 1.1.
+  if rex.args == nil and rex.exec and rex.exec.start then
+    pcall(function() rex.exec.start({ bin(), "tabs", "--start" }, { detach = true }) end)
+  end
 end
 
 return M

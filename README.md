@@ -93,9 +93,16 @@ name=api-fix` opens that session, waking it first, with no picker. For a list: `
 **With a Rex server of 1.1 or later**, the session is one of the Rex server on your computer, named after
 the sandbox, and the Rex app lists it in its sidebar with your other sessions. **New Session** and **Open**
 take the app to it. Its tab runs in the sandbox, on the sandbox's own Rex server, so the programs in it go
-on while your computer sleeps or is off, and the tab comes back when your Rex reaches the sandbox again. A
-tab or split made with the `rex` command in that session runs on your computer unless you add
-`--host api-fix`. What the app's own New Tab does there is not tested yet.
+on while your computer sleeps or is off, and the tab comes back when your Rex reaches the sandbox again.
+
+**Every terminal in that session runs in the sandbox**, also one from the app's **+** or New Tab, a split,
+or the `rex` command. Rex itself would run such a tab on your computer: a tab runs where its maker says,
+and the Rex app 1.0.2 says nothing. A small helper (`rex-sandbox tabs`, which the plugin starts when Rex
+loads its config) sees each new terminal of a sandbox's session and puts one on the sandbox in its place,
+half a second later in our tests. When the sandbox is asleep, the tab says so, wakes it, and gives way to
+a terminal in the sandbox, about 2 seconds after a short sleep. The helper runs only while your Rex server
+has a sandbox's session, and ends a minute or two after the last one. A session is a sandbox's while it
+carries the sandbox's name: renamed, its new tabs stay on your computer.
 
 **New Session** takes the app to the new session at once, before the sandbox exists. Its first tab, titled
 "Starting api-fix", draws a vault door in pixels with one gold bolt for each step, and the steps with their
@@ -286,6 +293,16 @@ sequenceDiagram
   reached", and `new` asks again for up to 15 seconds. In the sandbox the tab is a block of a session named
   `api-fix (remote)`, with no window, and the sandbox has no session of its own. The watcher counts blocks,
   not windows, so that tab keeps the session open.
+- **New terminals of the session are moved to the sandbox.** `rex-sandbox tabs` runs
+  [`bin/rex-sandbox-tabs.lua`](bin/rex-sandbox-tabs.lua) with `rex do --all`, one per Rex server (a lock
+  that perl holds for as long as it runs), and its log is `~/.config/rex-sandbox/tabs.log`. On each
+  `block_created` of a terminal with no host, in a session labelled with the name of a rex-sandbox host, it
+  asks the provider whether the sandbox is awake (`rex-sandbox state`, about 300 ms), opens a terminal on
+  the host beside the new one (`session.new_split`) and closes the new one. It never asks a host that may be
+  asleep: such a call holds the whole session up, and the server makes the terminal anyway when the host
+  comes back. A sleeping sandbox gets a terminal on your computer that runs `rex-sandbox wake <name> --here`
+  instead. New Session's own tab is labelled "Starting <name>" and the waking one "Waking <name>", and
+  both stay.
 - **Small packets are sent at once, on both sides.** A terminal sends a few bytes at a time. Left as they
   come, your computer and the sandbox each hold such a packet back until the one before it is answered,
   so a key typed while the last one is still on its way comes back a round trip late, and ssh's sign-in
@@ -459,6 +476,18 @@ kept Rex 1.0.1 as their own server, and that was enough for them.
   `REX_SANDBOX_LOADER=plain`, given as a variable only, reached the tab and showed the lines. Also seen,
   with a stand-in for the making: a phone's 46 by 44 and an 80 by 24 tab. The door used 2.8 seconds of CPU
   in 12 seconds, 12 MB of memory, and wrote 88 KB a second to the tab.
+- **New terminals in a sandbox's session** (27 December, the same server, terminals made through the API
+  with no host, as the app's New Tab makes them): a new tab and a split were on the sandbox 0.5 to 0.7
+  seconds after they were made (0.2 seconds before the provider was asked first), in the same window and
+  place, and `hostname` there answered the sandbox's name. A session that is not a sandbox's kept its tab on
+  this computer. A sleeping sandbox: the tab said it was waking it at 0.4 seconds, the sandbox's terminal
+  was there at 1.8 and the waking tab gone at 2.2. New Session with the helper running: its tab stayed until
+  the sandbox was made. Three starts in a row ran one helper. A config reload started it, a second reload
+  added none, and a restart of the server ended it and started it again. It used 0.03 seconds of CPU and
+  33 MB of memory while it waited, and ended 80 seconds after the last sandbox's session was deleted.
+  Before the provider was asked first, a sleeping sandbox held the session
+  up for 3 to 60 seconds and left a tab on this computer, and the server added the sandbox's terminal a
+  minute later anyway.
 
 **In the Rex app with a 1.1 server** (27 December): the Mac's own Rex server was switched to the
 1.1.0-preview.4, on the same address and with the same state, under the Rex app 1.0.2. **Sandbox: New
@@ -468,9 +497,9 @@ later, which destroyed the session on the Mac's server, held there for undo, and
 the sandbox. A switch of the Rex server ends the programs in its tabs: Rex keeps the sessions and tabs, as
 new shells.
 
-Not tested yet: more than that one session in the app, what the app's own New Tab does in such a session,
-the app's window showing a sandbox added by hand with **Add Remote Host…**, a phone, and how a particular
-coding agent's idle screen looks to the watcher.
+Not tested yet: more than that one session in the app, the app's own New Tab and **+** button (the same
+thing was tested through the API), the app's window showing a sandbox added by hand with **Add Remote
+Host…**, a phone, and how a particular coding agent's idle screen looks to the watcher.
 
 ## Another provider
 

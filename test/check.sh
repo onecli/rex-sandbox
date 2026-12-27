@@ -41,3 +41,8 @@ check options 'vault = "work", services = "github", size = "small", idle_minutes
 # The door that New Session's tab draws: it compiles, with warnings on.
 perl -wc "$here/bin/rex-sandbox-door" 2>&1 | grep -q 'syntax OK' || { perl -wc "$here/bin/rex-sandbox-door"; echo "FAIL (door): perl -wc" >&2; exit 1; }
 echo "ok (door): perl -wc"
+
+# The helper that keeps a sandbox's terminals in it (rex do runs it): it compiles, in Rex's own Lua.
+printf 'assert(loadfile("%s"))\n' "$here/bin/rex-sandbox-tabs.lua" >"$tmp/tabs.lua"
+out=$("$rex" config check "$tmp/tabs.lua" 2>&1) || { echo "$out"; echo "FAIL (tabs): bin/rex-sandbox-tabs.lua does not compile" >&2; exit 1; }
+echo "ok (tabs): bin/rex-sandbox-tabs.lua compiles"
