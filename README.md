@@ -9,8 +9,8 @@ sleep. Come back and it wakes up with your files as you left them.
 
 | | |
 |---|---|
-| A new session | 2 to 5 seconds over seven runs: about 4 with the sandbox in Tokyo, about 2 with it in Europe |
-| Rex connecting to it | one ssh connection. 4 seconds from a Mac a third of a second away from the sandbox, 1 second when it is near. With Rex 1.1 this is part of the new session: 2.4 to 6 seconds of it |
+| A new session | 2 to 5 seconds over seven runs: about 4 with the sandbox in Tokyo, about 2 with it in Europe. With Rex 1.1, where your Rex also opens the session's tab, 4.6 to 11.4 seconds over five runs |
+| Rex connecting to it | one ssh connection. 4 seconds from a Mac a third of a second away from the sandbox, 1 second when it is near. With Rex 1.1 it is part of the new session above |
 | Waking a sleeping session | about 2 seconds within a few minutes of falling asleep. Later on 9 to 18 seconds, on another machine (see [Sleeping and waking](#sleeping-and-waking)) |
 | A sleeping session costs | no machine time at Boat. Its disk is kept |
 | Keys inside the sandbox | none of yours. One OneCLI session token, for this sandbox only |
