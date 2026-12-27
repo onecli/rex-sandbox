@@ -135,9 +135,12 @@ function M.setup(opts)
   end
 
   local function new_session(name)
+    -- --in-tab: with Rex 1.1 the helper makes the session at once, with a tab that shows the steps, and answers
+    -- with it, so the app goes there while the sandbox is made. With an older Rex it is the same as without.
     local args = { "new" }
     if name and name ~= "" then args[#args + 1] = name end
     args[#args + 1] = "--json"
+    args[#args + 1] = "--in-tab"
     for _, f in ipairs(new_flags()) do args[#args + 1] = f end
     local res = run(args, 28, "Nothing was left behind. Try again.")
     show(res.name, res)

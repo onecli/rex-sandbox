@@ -97,6 +97,13 @@ on while your computer sleeps or is off, and the tab comes back when your Rex re
 tab or split made with the `rex` command in that session runs on your computer unless you add
 `--host api-fix`. What the app's own New Tab does there is not tested yet.
 
+**New Session** takes the app to the new session at once, before the sandbox exists. Its first tab, titled
+"Starting api-fix", shows each step with its time while the sandbox is made, and gives way to the sandbox's
+own tab when that is open, 5 to 12 seconds in our tests. Ctrl-C in that tab, or closing it, stops the
+making and removes what was made so far. When something fails, the tab says what, and that nothing was left
+behind, and closes the session when you press Enter. The making runs in a process of its own, so closing
+the tab cannot cut the removal short.
+
 Rex 1.1 is a preview today (1.1.0-preview.4, 23 December 2026), and the Rex app 1.0.2 brings a 1.0.1
 server. rex-sandbox finds out by itself which Rex it talks to, and needs a `rex` command of the same kind as
 the server: a 1.0 `rex` drops the tab's host from the server's answers. `REX_SANDBOX_TABS=sandbox` keeps
@@ -230,16 +237,16 @@ installing each time. For a light setup, use `custom.sh` and no image.
 sequenceDiagram
     participant You as Your computer
     participant Boat
-    participant Box as The sandbox
+    participant SB as The sandbox
     participant Vault as OneCLI
     You->>Boat: make a sandbox
     You->>Vault: start a session (beside the create, so it costs no time)
-    You->>Box: the first command, sent the moment the sandbox has an id: your SSH key and the setup script
-    Box->>You: its SSH host key and a one-time key
-    Box->>Box: install Rex and OneCLI (about 1 second, side by side)
-    You->>Box: the session token, encrypted to that one-time key
-    Box->>Vault: connect
-    You->>Box: Rex connects over ssh (with Rex 1.1: your Rex, for the session's tab)
+    You->>SB: the first command, sent the moment the sandbox has an id: your SSH key and the setup script
+    SB->>You: its SSH host key and a one-time key
+    SB->>SB: install Rex and OneCLI (about 1 second, side by side)
+    You->>SB: the session token, encrypted to that one-time key
+    SB->>Vault: connect
+    You->>SB: Rex connects over ssh (with Rex 1.1: your Rex, for the session's tab)
 ```
 
 - **One sandbox, one Rex session, one vault session.** They are made together and deleted together. When
@@ -428,6 +435,12 @@ kept Rex 1.0.1 as their own server, and that was enough for them.
   app `session.select` with the new session.
 - Again on the Mac's Rex 1.0.1, the 1.0 way with this code: `new` in 4.0 seconds, a session on the
   sandbox's server, `wake`, `delete`.
+- **New Session's progress tab** (27 December, on a 1.1 server of its own): `new` answered with the session
+  in 0.1 to 0.5 seconds, and its tab showed the steps. Made: the tab gave way to the sandbox's tab at 10.7
+  and 11.9 seconds. A vault that does not exist: the tab said so 2 seconds in, the sandbox was deleted, and
+  Enter closed the session. Ctrl-C a second into the making, and the session closed a second into it: each
+  time Boat, OneCLI, the Rex server and this computer held nothing of it afterwards. (Before the making ran
+  in a process of its own, closing the session left the sandbox and its vault session behind.)
 
 **In the Rex app with a 1.1 server** (27 December): the Mac's own Rex server was switched to the
 1.1.0-preview.4, on the same address and with the same state, under the Rex app 1.0.2. **Sandbox: New

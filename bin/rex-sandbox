@@ -103,24 +103,27 @@ rex_sessions_by_host() { # name hostid
 
 # The session of the Rex server here whose tab runs on the sandbox, made when there is none. Prints its id.
 # Kept: a session with a tab there. Filled again: that session, or one of the same name, with no tab left
-# (Rex keeps a session whose last tab was closed). The server reaches a new host on first use, and until
-# then answers "the host has not been reached" (for 3 seconds from 280 ms away), so it is asked again.
-rex_open_tab() { # name hostid
-  local name=$1 hid=$2 sid="" layout line s on r t0
-  while read -r s on _; do
-    [ "${on:-0}" -gt 0 ] && { echo "$s"; return 0; }
-  done <<EOF
+# (Rex keeps a session whose last tab was closed). Given a session (the one start_in_tab made), the tab goes
+# into it. The server reaches a new host on first use, and until then answers "the host has not been
+# reached" (for 3 seconds from 280 ms away), so it is asked again.
+rex_open_tab() { # name hostid [session]
+  local name=$1 hid=$2 sid=${3:-} layout line s on r t0
+  if [ -z "$sid" ]; then
+    while read -r s on _; do
+      [ "${on:-0}" -gt 0 ] && { echo "$s"; return 0; }
+    done <<EOF
 $(rex_sessions_by_host "$name" "$hid")
 EOF
-  line=$("$REX" api call session.list 2>/dev/null | jq -r --arg l "$name" '[.sessions[]? | select(.label == $l) | .session_id][0] // empty')
-  if [ -n "$line" ] && [ "$("$REX" api call session.list_blocks "$(jq -cn --arg s "$line" '{session_id: $s}')" 2>/dev/null | jq '.blocks | length')" = 0 ]; then
-    sid=$line
+    line=$("$REX" api call session.list 2>/dev/null | jq -r --arg l "$name" '[.sessions[]? | select(.label == $l) | .session_id][0] // empty')
+    if [ -n "$line" ] && [ "$("$REX" api call session.list_blocks "$(jq -cn --arg s "$line" '{session_id: $s}')" 2>/dev/null | jq '.blocks | length')" = 0 ]; then
+      sid=$line
+    fi
   fi
   layout=$(jq -cn --arg h "$hid" '{block: {flavor: "com.superlogical.terminal.shell", host: $h}}')
   t0=$(now_ms)
   while :; do
     if [ -n "$sid" ]; then
-      r=$("$REX" api call session.new_window "$(jq -cn --arg s "$sid" --argjson l "$layout" '{session_id: $s, layout: $l}')" 2>&1) &&
+      r=$("$REX" api call session.new_window "$(jq -cn --arg s "$sid" --argjson l "$layout" '{session_id: $s, layout: $l, focus: true}')" 2>&1) &&
         { echo "$sid"; return 0; }
     else
       r=$("$REX" api call session.create "$(jq -cn --arg n "$name" --argjson l "$layout" '{label: $n, initial_windows: [{layout: $l}]}')" 2>&1) &&
@@ -410,8 +413,102 @@ echo \"\$k\"" "$(cat "$dir/pack")" >"$dir/keys" && return 0
 # What "new" has made so far. Not local on purpose: the exit trap that undoes a failed "new" runs after
 # cmd_new has returned, and a local would be gone by then.
 N_NAME="" N_ID="" N_HOSTED="" N_OK="" N_TMP="" N_CPID="" N_KPID="" N_HPID="" N_T0=0
+# With Rex 1.1 the plugin's New Session runs "new" in a tab of the new session (start_in_tab), so the session
+# is in the app at once and the tab shows the steps. TAB_SID is that session, TAB_RSID the sandbox's tab in it.
+TAB_SID="" TAB_RSID=""
 
-step() { say "[$(($(now_ms) - N_T0)) ms] $*"; }
+step() {
+  local ms=$(($(now_ms) - N_T0))
+  if [ -n "$TAB_SID" ]; then printf '  \342\234\223 %s  %d.%d s\n' "$*" $((ms / 1000)) $((ms % 1000 / 100))
+  else say "[$ms ms] $*"; fi
+}
+
+# A list of strings as a JSON array. Options travel as data: jq would read a --vault of its own.
+json_args() { if [ $# -eq 0 ]; then echo '[]'; else printf '%s\0' "$@" | jq -Rsc 'split("\u0000") | .[:-1]'; fi; }
+
+# New Session from the plugin, with Rex 1.1: make the session here first, with one tab that runs the rest of
+# "new" (with --tab-of), and answer at once, so the app goes to it and shows the steps while they happen. The
+# tab gives way to the sandbox's own tab when that is open (tab_end).
+start_in_tab() { # name [options of new...]
+  local name=$1 sid cmd r
+  shift
+  sid=$("$REX" api call session.create "$(jq -cn --arg n "$name" '{label: $n}')" 2>/dev/null | jq -r '.session_id // empty')
+  [ -n "$sid" ] || die "Rex did not make the session $name"
+  cmd=$(jq -cn --arg self "$SELF" --arg n "$name" --arg s "$sid" --argjson o "$(json_args "$@")" \
+    '[$self, "new", $n] + $o + ["--tab-of", $s]')
+  r=$("$REX" api call session.new_window "$(jq -cn --arg s "$sid" --argjson c "$cmd" \
+    '{session_id: $s, focus: true, layout: {block: {flavor: "com.superlogical.terminal.shell", options: {shell: "none", command: $c}}}}')" 2>&1) || {
+    "$REX" kill "$sid" >/dev/null 2>&1
+    die "Rex did not open the tab that makes $name: $(printf '%s' "$r" | tail -1)"
+  }
+  if [ -n "$JSON" ]; then jq -cn --arg n "$name" --arg s "$sid" '{name: $n, session_id: $s, starting: true}'
+  else echo "$name is being made in the Rex session $name"; fi
+}
+
+# The end of the work of such a tab (tab_view runs it): tell the tab how it ended. When the tab is gone (it
+# was closed), close its session too, so that no session without a sandbox is left in the app.
+tab_end() {
+  [ -n "$TAB_SID" ] || return 0
+  local r=failed
+  [ -n "$N_OK" ] && r=ready
+  [ -n "$N_OK" ] && [ -n "$TAB_RSID" ] && r=tab
+  [ -n "${REX_SANDBOX_TAB_STATUS:-}" ] && echo "$r" >"$REX_SANDBOX_TAB_STATUS"
+  if [ "$r" != tab ] && ! kill -0 "${REX_SANDBOX_TAB_VIEWER:-0}" 2>/dev/null; then
+    "$REX" kill "$TAB_SID" >/dev/null 2>&1
+  fi
+  # The tab reads the status and removes its folder. A tab that was closed cannot, so this does it.
+  if [ -n "${REX_SANDBOX_TAB_STATUS:-}" ] && ! kill -0 "${REX_SANDBOX_TAB_VIEWER:-0}" 2>/dev/null; then
+    case "$REX_SANDBOX_TAB_STATUS" in */rex-sandbox-tab.*/status) rm -rf "${REX_SANDBOX_TAB_STATUS%/status}" ;; esac
+  fi
+  return 0
+}
+
+# Run a command in a session of its own. Closing a Rex tab ends every process of the tab, so work that has
+# to finish (removing what it made) cannot run there. Call it with & only: it execs, so that $! is the work
+# itself (perl's setsid keeps the process id) and a signal sent to $! reaches it.
+detached() {
+  if command -v perl >/dev/null 2>&1; then exec perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV or exit 127' "$@"
+  else exec setsid "$@"; fi
+}
+
+# The tab of start_in_tab. It shows the steps of the work, which runs detached: closing the tab stops the
+# work, which then removes what it made. Ctrl-C stops it too and the tab shows the removal. Done: this tab
+# ends and Rex closes it, so the sandbox's tab is left. Anything else: say so, wait for Enter, and close the
+# session.
+tab_view() { # name [options of new...]
+  local name=$1 dir log st wpid tpid r
+  shift
+  dir=$(mktemp -d "${TMPDIR:-/tmp}/rex-sandbox-tab.XXXXXX")
+  log=$dir/log st=$dir/status
+  : >"$log"
+  printf '\033]0;Starting %s\007\033[H\033[2J\033[3J' "$name"
+  printf 'Starting %s: a sandbox at Boat, with your OneCLI vault.\n' "$name"
+  printf 'This tab gives way to its terminal when it is ready. Ctrl-C stops it and removes what was made.\n\n'
+  REX_SANDBOX_TAB_STATUS=$st REX_SANDBOX_TAB_VIEWER=$$ detached "$SELF" new "$name" "$@" --tab-of "$TAB_SID" \
+    >"$log" 2>&1 </dev/null &
+  wpid=$!
+  trap 'kill -TERM "$wpid" 2>/dev/null; exit 129' HUP
+  trap 'kill -TERM "$wpid" 2>/dev/null' INT TERM
+  tail -n +1 -f "$log" 2>/dev/null &
+  tpid=$!
+  while kill -0 "$wpid" 2>/dev/null; do sleep 0.2; done
+  sleep 0.2
+  kill "$tpid" 2>/dev/null
+  r=$(cat "$st" 2>/dev/null)
+  rm -rf "$dir"
+  [ "$r" = tab ] && exit 0
+  if [ "$r" = ready ]; then
+    printf '\nThe sandbox %s is ready, but its terminal did not open here. Open it from Sandbox: Sessions.\n' "$name"
+  else
+    printf '\n%s was not made, and nothing was left behind.\n' "$name"
+  fi
+  printf 'Press Enter to close this session.'
+  read -r -t 600 _
+  "$REX" kill "$TAB_SID" >/dev/null 2>&1
+  exit 0
+}
+
+new_exit() { undo_new; tab_end; }
 
 # All or nothing. When a step fails, what the earlier steps made is removed again: a half-made session
 # would cost money and hold vault access that nobody is using. The removal runs as a job of its own and
@@ -459,21 +556,31 @@ undo_new() {
 }
 
 cmd_new() {
-  local name="" id="" tmp ipid state host port lock sock address i why tabs hid rsid tpid
+  local name="" id="" tmp ipid state host port lock sock address i why tabs hid rsid tpid in_tab=""
+  local pass=()
   while [ $# -gt 0 ]; do
     case "$1" in
       --json) JSON=1 ;;
-      --vault) VAULT=$2; shift ;;
-      --services) SERVICES=$2; shift ;;
-      --size) export REX_SANDBOX_SIZE=$2; shift ;;
-      --idle) IDLE_MINUTES=$2; shift ;;
-      --image) export REX_SANDBOX_IMAGE=$2; shift ;;
-      --custom) CUSTOM=$2; shift ;;
+      --in-tab) in_tab=1 ;;
+      --tab-of) TAB_SID=$2; shift ;;
+      --vault) VAULT=$2; pass+=("$1" "$2"); shift ;;
+      --services) SERVICES=$2; pass+=("$1" "$2"); shift ;;
+      --size) export REX_SANDBOX_SIZE=$2; pass+=("$1" "$2"); shift ;;
+      --idle) IDLE_MINUTES=$2; pass+=("$1" "$2"); shift ;;
+      --image) export REX_SANDBOX_IMAGE=$2; pass+=("$1" "$2"); shift ;;
+      --custom) CUSTOM=$2; pass+=("$1" "$2"); shift ;;
       -*) die "unknown option $1" ;;
       *) name=$1 ;;
     esac
     shift
   done
+  if [ -n "$TAB_SID" ] && [ -z "${REX_SANDBOX_TAB_STATUS:-}" ]; then
+    tab_view "$name" ${pass[@]+"${pass[@]}"}
+  fi
+  if [ -n "$TAB_SID" ]; then
+    trap new_exit EXIT
+    trap 'exit 130' INT TERM HUP
+  fi
   [ -n "$name" ] || name="sb-$(openssl rand -hex 2)"
   valid_name "$name" || die "a name is lowercase letters, digits and dashes, 31 characters at most"
   [ -e "$(session_file "$name")" ] && die "a sandbox session named $name already exists"
@@ -482,6 +589,10 @@ cmd_new() {
   [ -z "$CUSTOM" ] || [ "$(wc -c <"$CUSTOM")" -le 64000 ] || die "the custom setup file $CUSTOM is over 64 KB. Let it download what it needs"
   need jq openssl ssh nc base64 tar gzip
   command -v "$ONECLI" >/dev/null 2>&1 || die "the onecli command is missing. See https://onecli.sh"
+  if [ -n "$in_tab" ] && [ -z "$TAB_SID" ] && [ "$(host_tabs_probe)" = yes ]; then
+    start_in_tab "$name" ${pass[@]+"${pass[@]}"}
+    return
+  fi
   ensure_key
   # One "new" per name at a time. A lock left by a run that was killed is taken over after two minutes.
   lock=$STATE/sessions/$name.lock
@@ -492,7 +603,7 @@ cmd_new() {
   N_T0=$(now_ms)
   tmp=$(mktemp -d "${TMPDIR:-/tmp}/rex-sandbox.XXXXXX")
   N_TMP=$tmp
-  trap undo_new EXIT
+  trap new_exit EXIT
   trap 'exit 130' INT TERM HUP
 
   # 1. The OneCLI session starts beside the sandbox, so it costs no time of its own. So does the question
@@ -517,7 +628,7 @@ cmd_new() {
     why=$(provider_check) || die "$why"
     die "the sandbox did not start: $(head -c 300 "$tmp/created.id.err" 2>/dev/null | tr '\n' ' ')"
   fi
-  step "sandbox $id is being made"
+  step "Boat is making the sandbox ($id)"
 
   # 3. The first command: files in, setup started, keys out. It waits at the provider until the sandbox can
   # run it. Meanwhile the vault answers. When it refuses (a wrong vault, a vault not named), say so now.
@@ -535,7 +646,7 @@ cmd_new() {
   echo "rex-sandbox-$id $(head -1 "$tmp/keys")" >"$STATE/known_hosts.d/$name"
   sock=$(sed -n 2p "$tmp/keys")
   tail -n +3 "$tmp/keys" >"$tmp/box.pub"
-  step "sandbox $id runs commands, keys known"
+  step "sandbox up, with Rex and OneCLI in it"
 
   # 4. The vault session goes in, and a Rex session opens: here when Rex here can hold its tab (step 6),
   # else on the sandbox's server. The address is asked beside it.
@@ -576,11 +687,12 @@ EOF
   rsid=""
   if [ "$tabs" = here ]; then
     hid=$(rex_host_id "$name" "$address")
-    step "host $name in Rex here: ${hid:-none}"
+    [ -n "$TAB_SID" ] && printf '  \342\200\246 your Rex connects to the sandbox (a few seconds)\n'
     if [ -z "$hid" ]; then
       say "Rex here has no host $name, so its tab could not be opened. Try: rex-sandbox wake $name"
-    elif rsid=$(rex_open_tab "$name" "$hid"); then
-      step "tab open in the Rex session $name of this computer"
+    elif rsid=$(rex_open_tab "$name" "$hid" "$TAB_SID"); then
+      TAB_RSID=$rsid
+      step "terminal open"
     else
       rsid=""
       say "the tab could not be opened. Try: rex-sandbox wake $name"
