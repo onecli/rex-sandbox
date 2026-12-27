@@ -56,7 +56,7 @@ and your Rex config is left as it was, and so are your sessions.
 
 ## Use
 
-In Rex, open the command palette:
+In Rex, open the command palette (Shift+Cmd+P on a Mac) and type `sandbox`:
 
 | Action | What it does |
 |---|---|
