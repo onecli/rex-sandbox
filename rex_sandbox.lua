@@ -164,7 +164,9 @@ function M.setup(opts)
     title = TITLE .. "New Session",
     category = cfg.category,
     keywords = "sandbox cloud boat onecli vault create box",
-    args = { name = "string" },
+    -- Optional (the ?): Rex marks a plain "string" required, and the app leaves an action with a required
+    -- argument out of its command palette.
+    args = { name = "string?" },
     run = function(ctx, args)
       local name = args and args.name
       if name == nil then
@@ -183,7 +185,7 @@ function M.setup(opts)
     title = TITLE .. "Sessions…",
     category = cfg.category,
     keywords = "sandbox cloud boat onecli open wake sleep delete box",
-    args = { name = "string" },
+    args = { name = "string?" },
     run = function(ctx, args)
       if args and args.name and args.name ~= "" then return open(args.name) end
       local list = run({ "list", "--json" }, 20)

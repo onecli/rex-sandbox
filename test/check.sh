@@ -17,6 +17,10 @@ local real = rex.action
 rex.action = function(def)
   assert(def.name:match("$3"), "bad name: " .. def.name)
   assert(def.title:match("$4"), "bad title: " .. def.title)
+  -- The Rex app leaves an action with a required argument out of its palette. A "string" is required.
+  for k, v in pairs(def.args or {}) do
+    assert(type(v) ~= "string" or v:sub(-1) == "?", def.name .. " requires " .. k .. ": the app would not list it")
+  end
   seen[#seen + 1] = def.name
   return real(def)
 end
