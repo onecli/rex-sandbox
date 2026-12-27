@@ -22,8 +22,8 @@ be added (see [Another provider](#another-provider)).
 > machine in the role of your computer, set up from nothing by this README, and installed on a Mac, through
 > that Mac's own Rex server with the Rex app running. **Known gap:** the Rex app shows a session in its
 > sidebar only when your Rex server is 1.1 or later, which is a preview today. With Rex 1.0 it does not show
-> it (see [The Rex app](#the-rex-app)). Not seen yet: the Rex app with a 1.1 server, and a phone. See
-> [What was tested](#what-was-tested).
+> it (see [The Rex app](#the-rex-app)). Seen once in the Rex app 1.0.2 with the 1.1 preview as the Mac's
+> server. Not seen yet: a phone. See [What was tested](#what-was-tested).
 
 ## What you need
 
@@ -422,11 +422,17 @@ kept Rex 1.0.1 as their own server, and that was enough for them.
 - Again on the Mac's Rex 1.0.1, the 1.0 way with this code: `new` in 4.0 seconds, a session on the
   sandbox's server, `wake`, `delete`.
 
-Not tested yet: the Rex app with a 1.1 server (no build of the app brings one yet), a 1.1 server that is
-also your Rex home (in the test the home was the Mac's own server, so each host was copied to the 1.1
-server), what the app's own New Tab does in such a session, the app's window showing a sandbox added by
-hand with **Add Remote Host…**, a phone, and how a particular coding agent's idle screen looks to the
-watcher.
+**In the Rex app with a 1.1 server** (27 December): the Mac's own Rex server was switched to the
+1.1.0-preview.4, on the same address and with the same state, under the Rex app 1.0.2. **Sandbox: New
+Session** from the palette: the session was in the app 5 seconds after the last answer, the app opened it,
+and its tab showed the sandbox's shell with the OneCLI greeting. A click in the app closed it 8 seconds
+later, which destroyed the session on the Mac's server, held there for undo, and left the tab's shell in
+the sandbox. A switch of the Rex server ends the programs in its tabs: Rex keeps the sessions and tabs, as
+new shells.
+
+Not tested yet: more than that one session in the app, what the app's own New Tab does in such a session,
+the app's window showing a sandbox added by hand with **Add Remote Host…**, a phone, and how a particular
+coding agent's idle screen looks to the watcher.
 
 ## Another provider
 
