@@ -31,7 +31,7 @@ mkdir -p "$STATE/sessions" "$STATE/ssh.d" "$STATE/known_hosts.d"
 if [ -f "$STATE/config" ]; then
   while IFS='=' read -r k v; do
     case "$k" in
-      VAULT | SERVICES | SIZE | IDLE_MINUTES | CLOSE_MINUTES | IMAGE | CUSTOM | ONECLI | REX | KIND | PROVIDER | BOAT_ENVIRONMENT)
+      VAULT | SERVICES | SIZE | IDLE_MINUTES | CLOSE_MINUTES | IMAGE | CUSTOM | ONECLI | REX | KIND | PROVIDER | BOAT_ENVIRONMENT | TABS)
         eval "cur=\${REX_SANDBOX_$k:-}"
         # shellcheck disable=SC2154
         [ -n "$cur" ] || export "REX_SANDBOX_$k=$v"
@@ -48,6 +48,7 @@ CUSTOM=${REX_SANDBOX_CUSTOM:-}
 ONECLI=${REX_SANDBOX_ONECLI:-onecli}
 REX=${REX_SANDBOX_REX:-rex}
 KIND=${REX_SANDBOX_KIND:-claude}
+TABS=${REX_SANDBOX_TABS:-auto}
 PROVIDER=${REX_SANDBOX_PROVIDER:-boat}
 
 # shellcheck source=../providers/boat.sh
@@ -63,6 +64,88 @@ session_file() { echo "$STATE/sessions/$1.json"; }
 field() { jq -r --arg k "$2" '.[$k] // empty' "$(session_file "$1")" 2>/dev/null; }
 have_session() { [ -f "$(session_file "$1")" ] || die "no sandbox session named $1. See: rex-sandbox list"; }
 use_rex() { [ "$REX" != none ] && command -v "$REX" >/dev/null 2>&1; }
+
+# ------------------------------------------------------------------------------------------------ Rex tabs
+
+# Where a session's tab lives. A Rex server of 1.1 or later can run a tab on another host: the session then
+# belongs to the Rex server on this computer, so the Rex app lists it with your other sessions, and the tab's
+# programs run on the sandbox's own Rex server, so they go on while this computer sleeps or is off. An older
+# Rex server cannot, and the session is then one on the sandbox's server, which the Rex app does not list
+# (README, The Rex app). REX_SANDBOX_TABS=sandbox keeps that older way on any Rex.
+# Prints yes or no. Asked from the server's own description of its methods (about 80 ms), and from this rex
+# command's help: an older rex command drops a block's host from the server's answers, and without it a
+# session's tab could not be found again.
+host_tabs_probe() {
+  [ "$TABS" = sandbox ] && { echo no; return; }
+  if use_rex && "$REX" window new --help 2>/dev/null | grep -q -- '--host' &&
+    "$REX" api describe session.new_block 2>/dev/null | grep -q '"host"'; then echo yes; else echo no; fi
+}
+
+# The id of host <name> in the host list of the Rex server here. "rex hosts add" put it in your home's
+# list, which is this server's own list unless your home is another server. Then it is copied here.
+rex_host_id() { # name address
+  local id
+  id=$("$REX" api call hosts.list 2>/dev/null | jq -r --arg l "$1" '[.hosts[]? | select(.label == $l) | .id][0] // empty')
+  [ -n "$id" ] || id=$("$REX" api call hosts.put "$(jq -cn --arg l "$1" --arg e "$2" '{host: {label: $l, endpoints: [$e]}}')" 2>/dev/null |
+    jq -r '.host.id // empty')
+  echo "$id"
+}
+
+# The sessions of the Rex server here, the one labelled <name> first, each with how many of its blocks run on
+# host <hostid> and how many it has: "<id> <on host> <all>" per line.
+rex_sessions_by_host() { # name hostid
+  local s
+  for s in $("$REX" api call session.list 2>/dev/null | jq -r --arg l "$1" '.sessions // [] | sort_by(.label != $l) | .[].session_id'); do
+    "$REX" api call session.list_blocks "$(jq -cn --arg s "$s" '{session_id: $s}')" 2>/dev/null |
+      jq -r --arg s "$s" --arg h "$2" '"\($s) \([.blocks[]? | select(.host == $h)] | length) \(.blocks | length)"'
+  done
+}
+
+# The session of the Rex server here whose tab runs on the sandbox, made when there is none. Prints its id.
+# Kept: a session with a tab there. Filled again: that session, or one of the same name, with no tab left
+# (Rex keeps a session whose last tab was closed). The server reaches a new host on first use, and until
+# then answers "the host has not been reached" (for 3 seconds from 280 ms away), so it is asked again.
+rex_open_tab() { # name hostid
+  local name=$1 hid=$2 sid="" layout line s on r t0
+  while read -r s on _; do
+    [ "${on:-0}" -gt 0 ] && { echo "$s"; return 0; }
+  done <<EOF
+$(rex_sessions_by_host "$name" "$hid")
+EOF
+  line=$("$REX" api call session.list 2>/dev/null | jq -r --arg l "$name" '[.sessions[]? | select(.label == $l) | .session_id][0] // empty')
+  if [ -n "$line" ] && [ "$("$REX" api call session.list_blocks "$(jq -cn --arg s "$line" '{session_id: $s}')" 2>/dev/null | jq '.blocks | length')" = 0 ]; then
+    sid=$line
+  fi
+  layout=$(jq -cn --arg h "$hid" '{block: {flavor: "com.superlogical.terminal.shell", host: $h}}')
+  t0=$(now_ms)
+  while :; do
+    if [ -n "$sid" ]; then
+      r=$("$REX" api call session.new_window "$(jq -cn --arg s "$sid" --argjson l "$layout" '{session_id: $s, layout: $l}')" 2>&1) &&
+        { echo "$sid"; return 0; }
+    else
+      r=$("$REX" api call session.create "$(jq -cn --arg n "$name" --argjson l "$layout" '{label: $n, initial_windows: [{layout: $l}]}')" 2>&1) &&
+        { printf '%s' "$r" | jq -r '.session_id // empty'; return 0; }
+    fi
+    case "$r" in *"not been reached"*) ;; *) say "Rex did not open the tab: $(printf '%s' "$r" | tail -1)"; return 1 ;; esac
+    [ $(($(now_ms) - t0)) -gt 15000 ] && { say "Rex did not reach the sandbox within 15 seconds"; return 1; }
+    sleep 0.2
+  done
+}
+
+# The sessions of the Rex server here with a tab on the sandbox are closed, and the host is taken out of
+# this server's list when it is still there (when it was copied, see rex_host_id).
+rex_forget_tabs() { # name
+  local hid s on
+  hid=$("$REX" api call hosts.list 2>/dev/null | jq -r --arg l "$1" '[.hosts[]? | select(.label == $l) | .id][0] // empty')
+  [ -n "$hid" ] || return 0
+  while read -r s on _; do
+    [ "${on:-0}" -gt 0 ] && "$REX" kill "$s" >/dev/null 2>&1
+  done <<EOF
+$(rex_sessions_by_host "$1" "$hid")
+EOF
+  "$REX" api call hosts.remove "$(jq -cn --arg i "$hid" '{id: $i}')" >/dev/null 2>&1
+  return 0
+}
 
 # Run a command so that a stop signal is acted on at once. Bash runs a trap only between two commands, and
 # "wait" is the one command a signal cuts short. It matters because Rex stops an action's command after 30
@@ -164,10 +247,12 @@ start_vault_session() { # name dir
 
 # Give the sandbox the session that start_vault_session asked for. The token goes in encrypted with the
 # sandbox's one-time key (<dir>/box.pub), so the provider carries only ciphertext. Then OneCLI connects
-# inside and a Rex session is opened when none is. Sets HAND_SID to the OneCLI session's id, or HAND_WHY.
+# inside, and a Rex session is opened on the sandbox's server when none is, unless the session's tab lives on
+# the Rex server here (host_tabs_probe, then <tabs> is "here"). Sets HAND_SID to the OneCLI session's id, or
+# HAND_WHY.
 HAND_SID="" HAND_WHY=""
-hand_over() { # name id dir
-  local name=$1 id=$2 dir=$3 api apienv="" ct
+hand_over() { # name id dir [tabs]
+  local name=$1 id=$2 dir=$3 tabs=${4:-sandbox} api apienv="" ct
   HAND_SID="" HAND_WHY=""
   wait "$VS_PID" 2>/dev/null
   HAND_SID=$(jq -r '.id // empty' "$dir/session.json" 2>/dev/null)
@@ -185,14 +270,15 @@ hand_over() { # name id dir
   [ -n "$ct" ] || { HAND_WHY="could not encrypt the session token for the sandbox"; return 1; }
   at_once provider_run "$id" 90 "export PATH=\$HOME/.local/bin:\$PATH; C=\$HOME/.config/rex-sandbox
 # Rex's sessions are looked at while the vault connects (below), as soon as Rex is there: a session whose
-# last tab was closed stays listed with no tab, and is cleared. How many are left goes in a file.
+# last tab was closed stays listed with nothing in it, and is cleared. A session with a block and no window
+# is kept: it holds the tab of a session on your computer's Rex server. How many are left goes in a file.
 rm -f \$C/rex-sessions-left
 (
   until [ -f \$C/rex-ready ] || [ -f \$C/setup-ok ] || [ -f \$C/setup-failed ]; do sleep 0.03; done
   [ -f \$C/setup-failed ] && exit
   n=0
   for s in \$(rex ls --json 2>/dev/null | jq -r '.sessions // [] | .[].session_id'); do
-    if [ \"\$(rex window ls -s \"\$s\" 2>/dev/null | tail -n +2 | wc -l)\" -gt 0 ]; then n=\$((n + 1)); else rex kill \"\$s\" >/dev/null 2>&1; fi
+    if [ \"\$(rex block ls -s \"\$s\" 2>/dev/null | tail -n +2 | wc -l)\" -gt 0 ]; then n=\$((n + 1)); else rex kill \"\$s\" >/dev/null 2>&1; fi
   done
   echo \$n >\$C/rex-sessions-left
 ) >/dev/null 2>&1 &
@@ -211,7 +297,7 @@ wait \$look
 n=\$(cat \$C/rex-sessions-left 2>/dev/null)
 rm -f \$C/rex-sessions-left
 # Rex's server was started a moment ago and may not be listening yet, hence the tries.
-if [ \"\${n:-0}\" = 0 ]; then
+if [ \"\${n:-0}\" = 0 ] && [ $tabs = sandbox ]; then
   n=0
   for i in 1 2 3 4 5 6 7 8 9 10 11 12; do
     rex new $name >/dev/null 2>&1 && { n=1; break; }
@@ -354,7 +440,7 @@ undo_work() {
     done
     say "the sandbox $id could not be deleted. Delete it at your provider"
   ) &
-  [ -n "$N_HOSTED" ] && "$REX" hosts remove "$N_NAME" >/dev/null 2>&1
+  [ -n "$N_HOSTED" ] && { rex_forget_tabs "$N_NAME"; "$REX" hosts remove "$N_NAME" >/dev/null 2>&1; }
   wait
   rm -f "$(session_file "$N_NAME")" "$STATE/ssh.d/$N_NAME.conf" "$STATE/known_hosts.d/$N_NAME"
   rm -rf "$N_TMP"
@@ -373,7 +459,7 @@ undo_new() {
 }
 
 cmd_new() {
-  local name="" id="" tmp ipid state host port lock sock address i why
+  local name="" id="" tmp ipid state host port lock sock address i why tabs hid rsid tpid
   while [ $# -gt 0 ]; do
     case "$1" in
       --json) JSON=1 ;;
@@ -410,10 +496,12 @@ cmd_new() {
   trap 'exit 130' INT TERM HUP
 
   # 1. The OneCLI session starts beside the sandbox, so it costs no time of its own. So does the question
-  # which OneCLI and Rex are current.
+  # which OneCLI and Rex are current, and the question whether Rex here can hold the session's tab.
   start_vault_session "$name" "$tmp"
   current_tools "$tmp/current" &
   N_HPID=$!
+  host_tabs_probe >"$tmp/tabs" &
+  tpid=$!
 
   # 2. The sandbox. Nothing goes in with the create: the first command carries the files (step 3).
   provider_create "$name" "$tmp/created.id" >"$tmp/ready.id" &
@@ -449,10 +537,14 @@ cmd_new() {
   tail -n +3 "$tmp/keys" >"$tmp/box.pub"
   step "sandbox $id runs commands, keys known"
 
-  # 4. The vault session goes in, and a Rex session opens. The address is asked beside it.
+  # 4. The vault session goes in, and a Rex session opens: here when Rex here can hold its tab (step 6),
+  # else on the sandbox's server. The address is asked beside it.
   (provider_info "$id" >"$tmp/info") &
   ipid=$!
-  hand_over "$name" "$id" "$tmp"
+  wait "$tpid"
+  tabs=sandbox
+  [ "$(cat "$tmp/tabs" 2>/dev/null)" = yes ] && tabs=here
+  hand_over "$name" "$id" "$tmp" "$tabs"
   [ -z "$HAND_WHY" ] || die "$HAND_WHY"
   wait "$ipid"
   read -r state host port <"$tmp/info"
@@ -469,7 +561,7 @@ EOF
   wait "$N_CPID"
   write_ssh_entry "$name" "$id"
   write_session "$name" "$id" "$HAND_SID" "$host" "$port"
-  step "vault connected and Rex session made"
+  if [ "$tabs" = sandbox ]; then step "vault connected and Rex session made"; else step "vault connected"; fi
 
   # 5. Tell Rex on this computer where the sandbox is. The address also names the socket of the sandbox's
   # Rex server. Without it Rex's first connection asks the sandbox for that path over an ssh connection of
@@ -480,10 +572,26 @@ EOF
     "$REX" hosts add "$name" "$address" >/dev/null 2>&1 && N_HOSTED=1 ||
       say "could not add the host to Rex. Add it yourself: rex hosts add $name $address"
   fi
+  # 6. The session's tab, on the Rex server here. The sandbox is kept when this fails: wake tries again.
+  rsid=""
+  if [ "$tabs" = here ]; then
+    hid=$(rex_host_id "$name" "$address")
+    step "host $name in Rex here: ${hid:-none}"
+    if [ -z "$hid" ]; then
+      say "Rex here has no host $name, so its tab could not be opened. Try: rex-sandbox wake $name"
+    elif rsid=$(rex_open_tab "$name" "$hid"); then
+      step "tab open in the Rex session $name of this computer"
+    else
+      rsid=""
+      say "the tab could not be opened. Try: rex-sandbox wake $name"
+    fi
+  fi
   N_OK=1
   if [ -n "$JSON" ]; then
-    jq -cn --arg name "$name" --arg id "$id" --arg host "$name.rex-sandbox" --argjson ms "$(($(now_ms) - N_T0))" \
-      '{name: $name, id: $id, host: $host, ms: $ms}'
+    jq -cn --arg name "$name" --arg id "$id" --arg host "$name.rex-sandbox" --arg rsid "$rsid" --argjson ms "$(($(now_ms) - N_T0))" \
+      '{name: $name, id: $id, host: $host, ms: $ms} + (if $rsid != "" then {session_id: $rsid} else {} end)'
+  elif [ -n "$rsid" ]; then
+    echo "$name is ready ($id). In Rex, open the session $name. From a shell: ssh $name.rex-sandbox"
   else
     echo "$name is ready ($id). In Rex, open the host $name. From a shell: ssh $name.rex-sandbox"
   fi
@@ -507,7 +615,7 @@ cmd_list() {
 }
 
 cmd_wake() {
-  local name="" t0 id sid state host port was i tmp why renewed=false wpid="" ipid visited="" after=0
+  local name="" t0 id sid state host port was i tmp why renewed=false wpid="" ipid visited="" after=0 tabs tpid hid address rsid=""
   for a in "$@"; do case "$a" in --json) JSON=1 ;; *) name=$a ;; esac; done
   [ -n "$name" ] || die "usage: rex-sandbox wake <name>"
   have_session "$name"
@@ -526,6 +634,8 @@ cmd_wake() {
   ipid=$!
   (provider_wake "$id" >"$tmp/wake.why" 2>&1) &
   wpid=$!
+  host_tabs_probe >"$tmp/tabs" &
+  tpid=$!
   learn_host_key "$name" "$id" "$tmp" && visited=1
   wait "$ipid"
   read -r state host port <"$tmp/info"
@@ -574,11 +684,14 @@ EOF
   fi
   # One Rex session, one vault session. When the old one is over (this sandbox closed it with its Rex
   # session, or it was ended in the OneCLI account), the sandbox gets a new one.
+  wait "$tpid"
+  tabs=sandbox
+  [ "$(cat "$tmp/tabs" 2>/dev/null)" = yes ] && tabs=here
   if [ -s "$tmp/box.pub" ]; then
     command -v "$ONECLI" >/dev/null 2>&1 || die "the onecli command is missing. See https://onecli.sh"
     [ -n "$sid" ] && "$ONECLI" sessions end "$sid" --yes >/dev/null 2>&1 &
     start_vault_session "$name" "$tmp"
-    if ! hand_over "$name" "$id" "$tmp"; then
+    if ! hand_over "$name" "$id" "$tmp" "$tabs"; then
       [ -n "$HAND_SID" ] && "$ONECLI" sessions end "$HAND_SID" --yes >/dev/null 2>&1
       die "$name is awake but has no vault access: $HAND_WHY"
     fi
@@ -588,10 +701,26 @@ EOF
   write_ssh_entry "$name" "$id"
   write_session "$name" "$id" "$sid" "$host" "$port"
   rm -f "$STATE/sessions/$name.refused"
+  # The session's tab on the Rex server here: the one it has, or a new one when its last tab was closed. A tab
+  # that waited for the sandbox comes back by itself, about a second after this in our tests.
+  if [ "$tabs" = here ]; then
+    address=$("$REX" hosts list --json 2>/dev/null | jq -r --arg l "$name" '[.hosts[]?.host | select(.label == $l) | .endpoints[0]][0] // empty')
+    if [ -z "$address" ]; then
+      address=ssh://$name.rex-sandbox
+      "$REX" hosts add "$name" "$address" >/dev/null 2>&1
+    fi
+    hid=$(rex_host_id "$name" "$address")
+    if [ -z "$hid" ]; then
+      say "Rex here has no host $name, so its tab could not be opened"
+    else
+      rsid=$(rex_open_tab "$name" "$hid") || rsid=""
+    fi
+  fi
   if [ -n "$JSON" ]; then
-    jq -cn --arg name "$name" --arg id "$id" --arg was "$was" --arg host "$name.rex-sandbox" \
+    jq -cn --arg name "$name" --arg id "$id" --arg was "$was" --arg host "$name.rex-sandbox" --arg rsid "$rsid" \
       --argjson renewed "$renewed" --argjson ms "$(($(now_ms) - t0))" \
-      '{name: $name, id: $id, was: $was, state: "awake", host: $host, new_vault_session: $renewed, ms: $ms}'
+      '{name: $name, id: $id, was: $was, state: "awake", host: $host, new_vault_session: $renewed, ms: $ms}
+        + (if $rsid != "" then {session_id: $rsid} else {} end)'
   else
     if [ "$renewed" = true ]; then echo "$name is awake (was $was), with a new vault session"; else echo "$name is awake (was $was)"; fi
   fi
@@ -625,6 +754,7 @@ cmd_delete() {
   # Vault access goes first. --yes because nobody is there to answer OneCLI's own question.
   [ -n "$sid" ] && "$ONECLI" sessions end "$sid" --yes >/dev/null 2>&1
   why=$(provider_delete "$id") || say "the sandbox $id could not be deleted (${why:-the provider refused}). Check your provider"
+  use_rex && rex_forget_tabs "$name"
   use_rex && "$REX" hosts remove "$name" >/dev/null 2>&1
   rm -f "$(session_file "$name")" "$STATE/sessions/$name.refused" "$STATE/ssh.d/$name.conf" "$STATE/known_hosts.d/$name"
   echo "$name is deleted"

@@ -10,7 +10,7 @@ sleep. Come back and it wakes up with your files as you left them.
 | | |
 |---|---|
 | A new session | 2 to 5 seconds over seven runs: about 4 with the sandbox in Tokyo, about 2 with it in Europe |
-| Rex connecting to it | one ssh connection. 4 seconds from a Mac a third of a second away from the sandbox, 1 second when it is near |
+| Rex connecting to it | one ssh connection. 4 seconds from a Mac a third of a second away from the sandbox, 1 second when it is near. With Rex 1.1 this is part of the new session: 2.4 to 6 seconds of it |
 | Waking a sleeping session | about 2 seconds within a few minutes of falling asleep. Later on 9 to 18 seconds, on another machine (see [Sleeping and waking](#sleeping-and-waking)) |
 | A sleeping session costs | no machine time at Boat. Its disk is kept |
 | Keys inside the sandbox | none of yours. One OneCLI session token, for this sandbox only |
@@ -20,14 +20,16 @@ be added (see [Another provider](#another-provider)).
 
 > **Status: new.** Every command and every action below was run live against Boat and OneCLI: from a Linux
 > machine in the role of your computer, set up from nothing by this README, and installed on a Mac, through
-> that Mac's own Rex server with the Rex app running. **Known gap:** the Rex app (1.0.1) does not
-> show a new session yet. See [The Rex app](#the-rex-app). Not seen yet: a phone. See
+> that Mac's own Rex server with the Rex app running. **Known gap:** the Rex app shows a session in its
+> sidebar only when your Rex server is 1.1 or later, which is a preview today. With Rex 1.0 it does not show
+> it (see [The Rex app](#the-rex-app)). Not seen yet: the Rex app with a 1.1 server, and a phone. See
 > [What was tested](#what-was-tested).
 
 ## What you need
 
 - [Rex](https://www.superlogical.com/rex), on the computer that runs your Rex server. On Linux:
-  `curl -fsSL https://pkgs.superlogical.com/rex/install.sh | sh`. Tested with Rex 1.0.1.
+  `curl -fsSL https://pkgs.superlogical.com/rex/install.sh | sh`. Tested with Rex 1.0.1 and the
+  1.1.0-preview.4 server. The Rex app lists the sessions with 1.1 (see [The Rex app](#the-rex-app)).
 - The `boat` command, signed in: `curl -fsSL https://boat.dev/install | sh`, then `boat login`.
 - The `onecli` command, signed in, with a vault: `curl -fsSL https://onecli.sh/cli/install | sh`, then
   `onecli login`. Tested with OneCLI 3.27. Mind the `/cli/`: the line without it installs OneCLI's
@@ -78,23 +80,34 @@ rex-sandbox doctor               # check the setup, and list leftovers
 
 `new`, `list` and `wake` take `--json`.
 
-A session is a Rex host with the session's name, so the `rex` command reaches it too:
+With Rex 1.1 and later a session is a session of your own Rex server, with the sandbox's name, and its tab
+runs in the sandbox, so the `rex` command reaches it like any session of yours. With Rex 1.0 the session is
+on the sandbox's Rex server, which is a Rex host with the session's name:
 `rex -S api-fix ls`, `rex -S api-fix send -s api-fix 'make test'`.
 
 The actions can be run from a script: `rex do sandbox_new name=api-fix`, `rex do sandbox_list`.
 
 ### The Rex app
 
-The palette's actions work: the sandbox is made and connected to the vault. The app does not show it yet.
-The app shows only the remote hosts you added inside the app, and the plugin adds each session to Rex's
-host list from the command line, which the app does not read (Rex's docs: "`rex hosts` today is CLI-only").
-The plugin's last step, asking the app to connect, is skipped by the app, and its log says so:
-`Skipped client.host.connect … it isn't available here`.
+**With a Rex server of 1.1 or later**, the session is one of the Rex server on your computer, named after
+the sandbox, and the Rex app lists it in its sidebar with your other sessions. **New Session** and **Open**
+take the app to it. Its tab runs in the sandbox, on the sandbox's own Rex server, so the programs in it go
+on while your computer sleeps or is off, and the tab comes back when your Rex reaches the sandbox again. A
+tab or split made with the `rex` command in that session runs on your computer unless you add
+`--host api-fix`. What the app's own New Tab does there is not tested yet.
 
-Until that changes, add the session in the app once: **Add Remote Host…** in the palette, with the
-address `ssh://api-fix.rex-sandbox/run/user/1000/rex/server.sock` (your session's name in place of
-`api-fix`). Rex 1.1, in preview now, lets a session's tab run on another host, which would show the
-sandbox as a session of your own computer with no step of yours.
+Rex 1.1 is a preview today (1.1.0-preview.4, 23 December 2026), and the Rex app 1.0.2 brings a 1.0.1
+server. rex-sandbox finds out by itself which Rex it talks to, and needs a `rex` command of the same kind as
+the server: a 1.0 `rex` drops the tab's host from the server's answers. `REX_SANDBOX_TABS=sandbox` keeps
+the 1.0 way on any Rex.
+
+**With Rex 1.0** the app does not show the session. It lives on the sandbox's Rex server, the app shows only
+the remote hosts you added inside the app, and the plugin adds the sandbox to Rex's host list from the
+command line, which the app does not read (Rex's docs: "`rex hosts` today is CLI-only"). The plugin's last
+step, asking the app to connect, is skipped by the app, and its log says so:
+`Skipped client.host.connect … it isn't available here`. Add the session in the app once: **Add Remote
+Host…** in the palette, with the address `ssh://api-fix.rex-sandbox/run/user/1000/rex/server.sock` (your
+session's name in place of `api-fix`).
 
 Inside a session nothing is special. The vault is already connected:
 
@@ -124,7 +137,10 @@ is empty. A sandbox that fell asleep by itself and that you come back to an hour
 second way.
 
 A connection never wakes a sandbox by accident: ssh to a sleeping session is refused in a quarter of a second
-with `api-fix is asleep`. Only `wake` and the palette's **Open** wake it.
+with `api-fix is asleep`. Only `wake` and the palette's **Open** wake it. With Rex 1.1 a sleeping session
+stays in your sidebar and its tab waits: clicking it does not wake the sandbox, **Open** does. In our tests
+the tab was back and took typing 2.4 seconds after the wake started, with a program in it still counting.
+`wake` also opens a new tab in the session when you closed its last one.
 
 `wake` also mends the vault access. A vault session can end from the OneCLI side: you end it in your
 account, or the key that started it is revoked or runs out. The session's shells then lose the web
@@ -168,6 +184,7 @@ require("rex_sandbox").setup{
 | `custom` | `--custom` | `CUSTOM` | `~/.config/rex-sandbox/custom.sh` when it exists |
 | | | `BOAT_ENVIRONMENT` | `rex-sandbox`, made for you |
 | | | `KIND` | `claude` (the agent OneCLI sets the session up for) |
+| | | `TABS` | `auto`: the tab on your computer's Rex when it is 1.1 or later. `sandbox`: the 1.0 way |
 | `cli` | | | `rex-sandbox` |
 | `label`, `category`, `keys` | | | how the actions are named, grouped and bound |
 
@@ -215,7 +232,7 @@ sequenceDiagram
     Box->>Box: install Rex and OneCLI (about 1 second, side by side)
     You->>Box: the session token, encrypted to that one-time key
     Box->>Vault: connect
-    You->>Box: Rex connects over ssh
+    You->>Box: Rex connects over ssh (with Rex 1.1: your Rex, for the session's tab)
 ```
 
 - **One sandbox, one Rex session, one vault session.** They are made together and deleted together. When
@@ -239,6 +256,14 @@ sequenceDiagram
   plain `ssh://api-fix.rex-sandbox`, Rex first asks the sandbox for that path over an ssh connection of its
   own and then opens a second one. From a Mac a third of a second away that first connection took 10.9
   seconds, and the `rex` command gives up after 10. With the path it is one connection: 4 seconds now.
+- **With Rex 1.1 the session is yours and its tab is the sandbox's.** After the vault is connected, `new`
+  makes a session on your Rex server whose one tab runs on that host (`session.create` with a `host` on the
+  tab), so the tab's first shell has the vault. Your Rex server reaches a host the first time a tab asks for
+  it, and keeps that ssh connection open: 2.4 to 6.1 seconds in our tests, the longest from a sandbox 296
+  ms away, where a plain `ssh … true` took 3 seconds. Until then the server answers "the host has not been
+  reached", and `new` asks again for up to 15 seconds. In the sandbox the tab is a block of a session named
+  `api-fix (remote)`, with no window, and the sandbox has no session of its own. The watcher counts blocks,
+  not windows, so that tab keeps the session open.
 - **Small packets are sent at once, on both sides.** A terminal sends a few bytes at a time. Left as they
   come, your computer and the sandbox each hold such a packet back until the one before it is answered,
   so a key typed while the last one is still on its way comes back a round trip late, and ssh's sign-in
@@ -375,9 +400,33 @@ side was run on a new account, and on a new vault of an account in production.
   ([`test/smoke.lua`](test/smoke.lua)): open, sleep, delete, and cancelling at each question.
 
 In the Rex app (27 December, app 1.0.1): **Sandbox: New Session** from the palette made a session, twice,
-and the app showed neither (see [The Rex app](#the-rex-app)). Not tested yet: the app's window showing a
-sandbox added by hand with **Add Remote Host…**, a phone, and how a particular coding agent's idle screen
-looks to the watcher.
+and the app showed neither (see [The Rex app](#the-rex-app)).
+
+**With Rex 1.1** (27 December, from a Mac): the 1.1.0-preview.4 server and its `rex` command ran from a
+scratch folder, on a socket of their own, beside the Mac's own Rex, which was left as it was. The sandboxes
+kept Rex 1.0.1 as their own server, and that was enough for them.
+
+- `new` made the session on that server, with its tab in the sandbox: a call through the vault in the tab
+  answered 200, and 401 direct. `new` took 4.6 to 11.4 seconds over five runs. The tab took 2.4 to 6.1
+  seconds of that in the four runs where it was timed. In the sandbox there was no session of its own, and
+  the watcher counted the tab's session.
+- The server stopped and started again, as when your computer is off and comes back: a program counting in
+  the tab went on the whole time, and the tab was back 4 to 6 seconds after the start.
+- `sleep` until Boat called it asleep, then `wake`: 1.2 to 2.3 seconds, and the tab took typing 2.4 to 2.8
+  seconds after the wake started, with the counting program still there.
+- `wake` with the tab there: 0.8 seconds, nothing added. With its last tab closed: a new tab in the same
+  session, 1.3 seconds.
+- `delete`: the session closed, and the host gone from both servers' lists.
+- The plugin's **New Session** through that server, with [`test/smoke.lua`](test/smoke.lua): it told the
+  app `session.select` with the new session.
+- Again on the Mac's Rex 1.0.1, the 1.0 way with this code: `new` in 4.0 seconds, a session on the
+  sandbox's server, `wake`, `delete`.
+
+Not tested yet: the Rex app with a 1.1 server (no build of the app brings one yet), a 1.1 server that is
+also your Rex home (in the test the home was the Mac's own server, so each host was copied to the 1.1
+server), what the app's own New Tab does in such a session, the app's window showing a sandbox added by
+hand with **Add Remote Host…**, a phone, and how a particular coding agent's idle screen looks to the
+watcher.
 
 ## Another provider
 

@@ -122,21 +122,35 @@ function M.setup(opts)
     if host and host ~= "" then rex.client.queue("client.host.disconnect", { host = host }) end
   end
 
+  -- Shows the session in the app. With Rex 1.1 and later the helper answers with the session of this server
+  -- whose tab runs on the sandbox (session_id), and the app goes to it. With an older Rex there is none:
+  -- the session is on the sandbox's own server, and the app is asked to connect to it as a host, which it
+  -- does only for a host you added in the app (README, The Rex app).
+  local function show(name, res)
+    if res and res.session_id and res.session_id ~= "" then
+      rex.client.queue("session.select", { session_id = res.session_id })
+    else
+      connect(name)
+    end
+  end
+
   local function new_session(name)
     local args = { "new" }
     if name and name ~= "" then args[#args + 1] = name end
     args[#args + 1] = "--json"
     for _, f in ipairs(new_flags()) do args[#args + 1] = f end
     local res = run(args, 28, "Nothing was left behind. Try again.")
-    connect(res.name)
+    show(res.name, res)
     return res
   end
 
   -- Opening always goes through wake, also for a session that is awake: wake is what notices a vault session
-  -- that ended in the OneCLI account or an address that changed, and mends it. It costs about a second.
+  -- that ended in the OneCLI account or an address that changed, and mends it, and it opens the session's
+  -- tab again when its last one was closed. It costs about a second.
   local function open(name)
-    run({ "wake", name, "--json" }, 28, "The sandbox may still be waking. Open it again in a moment.")
-    connect(name)
+    local res = run({ "wake", name, "--json" }, 28, "The sandbox may still be waking. Open it again in a moment.")
+    show(name, res)
+    return res
   end
 
   local function state_icon(state)
@@ -240,9 +254,7 @@ function M.setup(opts)
     args = { name = "string" },
     run = function(ctx, args)
       if not (args and args.name and args.name ~= "") then error("rex-sandbox: say which session: name=<name>", 0) end
-      local res = run({ "wake", args.name, "--json" }, 28, "The sandbox may still be waking. Open it again in a moment.")
-      connect(args.name)
-      return res
+      return open(args.name)
     end,
   }
 
