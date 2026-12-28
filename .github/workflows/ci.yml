@@ -17,7 +17,7 @@ jobs:
     timeout-minutes: 10
     env:
       BASH_FILES: bin/rex-sandbox examples/custom.sh providers/boat.sh sandbox/rex-sandbox-watch sandbox/setup.sh
-      SH_FILES: install.sh test/check.sh test/install.sh test/pack.sh test/relay.sh
+      SH_FILES: install.sh test/check.sh test/failed.sh test/install.sh test/pack.sh test/relay.sh
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -75,3 +75,6 @@ jobs:
 
       - name: The first command of a new sandbox, and its size
         run: sh test/pack.sh
+
+      - name: A sandbox that is not made, with pretend commands
+        run: sh test/failed.sh

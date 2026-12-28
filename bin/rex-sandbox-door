@@ -7,7 +7,9 @@
 # Each bolt slides back when its step is done, and the wheel spins faster while your Rex reaches the sandbox.
 # When the sandbox's tab is open the door swings open and this ends with 0, so the tab can give way to the
 # sandbox's. Anything else: the door locks again while the command removes what it made, the screen says why,
-# and Enter ends this with 1. Ctrl-C and closing the tab stop the command, which then removes what it made.
+# and it waits for a key: Enter ends this with 3 (try again), Q with 1 (close the session), and B opens Boat's
+# billing page when the reason names it. After ten minutes with no key it ends with 1. Ctrl-C and closing the
+# tab stop the command, which then removes what it made.
 #
 # It draws the way any terminal can: colored cells, and the upper half block (U+2580) with a foreground and
 # a background color for two square pixels per cell. Each frame sends only the cells that changed.
@@ -161,6 +163,18 @@ sub read_log {
   }
 }
 sub slurp { open(my $f, '<', $_[0]) or return undef; local $/; my $s = <$f>; close $f; chomp $s if defined $s; $s }
+# Boat's billing page, when the reason names it and this computer has a way to open it.
+my $OPENER = $^O eq 'darwin' ? 'open' : 'xdg-open';
+my $can_open = grep { -x "$_/$OPENER" } split /:/, $ENV{PATH} // '';
+sub billing_url { $can_open && defined $why && $why =~ m{(https://boat\.dev/[\w/?=&%.-]*billing[\w/?=&%.-]*)}a ? $1 : undef }
+sub open_url {
+  my ($url) = @_;
+  my $p = fork();
+  return if !defined $p || $p;
+  open($_, '+<', '/dev/null') for *STDIN, *STDOUT, *STDERR;
+  setsid();
+  exec($OPENER, $url) or POSIX::_exit(127);
+}
 sub wrap {
   my ($s, $w) = @_;
   my (@out, $cur);
@@ -361,7 +375,7 @@ sub frame {
     if ($failed) {
       push @say, [$FG, ''];
       push @say, [$DIM2, 'Nothing was left behind.'] unless grep { /could not/ } @clean;
-      push @say, [$FG, 'Press Enter to close this session.'];
+      push @say, [$FG, 'Enter: try again' . (billing_url() ? ' | B: billing' : '') . ' | Q: close'];
     } else {
       push @say, [$YELLOW, 'Removing what was made' . ('.' x (floor($t * 3) % 4))];
     }
@@ -475,13 +489,14 @@ while (1) {
     $why = slurp($WHY);
     $why = undef if defined $why && !length $why;
     $L{"seen$_"} //= $t for 0 .. $#done_at;
+    syswrite(STDOUT, "\e]0;Failed: $NAME\a") if $result eq 'failed';
   }
   frame($t, $dt);
   flush();
   if (defined $result && $result eq 'tab' && $t - $end_t > 1.2) { restore(); exit 0 }
   $waited = $t if defined $result && $result ne 'tab' && !defined $waited;
   exit 1 if defined $waited && $t - $waited > 600;
-  # Wait for the next frame, or for a key: Enter closes the session once it is over.
+  # Wait for the next frame, or for a key, once it is over.
   my $timeout = 0.05 - (time - $now);
   $timeout = 0.005 if $timeout < 0.005;
   if (!$keys_eof) {
@@ -490,7 +505,12 @@ while (1) {
     if (select(my $rout = $rin, undef, undef, $timeout) > 0) {
       my $n = sysread(STDIN, my $k, 64);
       if (!$n) { $keys_eof = 1 if defined $n }
-      elsif (defined $waited && $k =~ /[\r\n]/) { restore(); exit 1 }
+      elsif (defined $waited) {
+        my $failed = $result ne 'ready';
+        if ($k =~ /[\r\n]/) { restore(); exit($failed ? 3 : 1) }
+        if ($k =~ /^q/i) { restore(); exit 1 }
+        if ($failed && $k =~ /^b/i && (my $url = billing_url())) { open_url($url) }
+      }
     }
   } else {
     select(undef, undef, undef, $timeout);
