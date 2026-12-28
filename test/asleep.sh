@@ -45,7 +45,7 @@ local function panes(w)
   table.sort(t)
   return table.concat(t, " ")
 end
-local refuse = false
+local refuse, unread, stuck = false, false, false
 local label = "⛵ api-fix"
 local fake = {
   args = { state = "$tmp", self = "rex-sandbox", icon = "⛵", env = "{}" }, json = rex.json,
@@ -56,6 +56,7 @@ local fake = {
   call = function(method, a)
     if method == "hosts.list" then return { hosts = { { id = "h1", label = "api-fix", endpoints = { "ssh://api-fix.rex-sandbox/x" } } } } end
     if method == "session.list" then return { sessions = { { session_id = "s1", label = label } } } end
+    if method == "session.list_blocks" and unread then return nil, "no answer" end
     if method == "session.list_blocks" then return { blocks = blocks } end
     if method == "session.new_split" then
       local b, w = a.layout.block, nil
@@ -96,6 +97,7 @@ local fake = {
     end
     if method == "session.focus_window" then active = a.window_id return {} end
     if method == "session.focus_block" then active = tab_of(a.block_id) focus[active] = a.block_id return {} end
+    if method == "block.close" and stuck then return nil, "no answer" end
     if method == "block.close" then
       closed[#closed + 1] = a.block_id
       leave(a.block_id)
@@ -177,6 +179,29 @@ tabs "Rex does not take the terminal out: no second note, and the note goes when
   is("in the tab", panes("w1"), "a1 t1")
   back()
   is("in the tab", panes("w1"), "t1")'
+tabs "Rex does not answer once: the terminal still comes back" '
+  lost()
+  unread = true
+  every()
+  unread = false
+  back()
+  is("in the tab", panes("w1"), "t1")'
+tabs "the note does not close at first: the next look closes it" '
+  lost()
+  stuck = true
+  back()
+  is("in the tab", panes("w1"), "a1 t1")
+  stuck = false
+  every()
+  is("in the tab", panes("w1"), "t1")'
+tabs "the same sandbox on another Rex server: its terminals are not forgotten" '
+  lost()
+  local f = io.open(fake.args.state .. "/sessions/api-fix.s2.asleep", "w")
+  f:write("t9 a9\\n") f:close()
+  back()
+  f = io.open(fake.args.state .. "/sessions/api-fix.s2.asleep")
+  is("the other file", f and f:read("*a"), "t9 a9\\n")
+  is("its own file", io.open(fake.args.state .. "/sessions/api-fix.s1.asleep"), nil)'
 tabs "it woke while the helper was not there: the next look puts the terminal back" '
   lost()
   t1.availability = nil

@@ -148,14 +148,19 @@ local function sandbox_of(session_id)
   local host_id = name and sandbox_hosts()[name]
   if not host_id then return end
   local list = rex.call("session.list_blocks", { session_id = session_id })
-  return name, host_id, list and list.blocks or {}
+  -- No answer is not an empty session: nothing is done until there is one.
+  if not (list and list.blocks) then return end
+  return name, host_id, list.blocks
 end
 
 -- The terminals that gave their place to a note: <terminal's block> = <note's block>. On disk, one pair per
--- line, because a terminal that is out of its tab is found again only through this.
-local function pairs_file(name) return STATE .. "/sessions/" .. name .. ".asleep" end
-local function read_pairs(name)
-  local t, f = {}, io.open(pairs_file(name), "r")
+-- line, because a terminal that is out of its tab is found again only through this. A file for each session:
+-- two Rex servers can both have one of the same sandbox.
+local function pairs_file(name, session_id)
+  return STATE .. "/sessions/" .. name .. "." .. session_id:gsub("[^%w-]", "-") .. ".asleep"
+end
+local function read_pairs(file)
+  local t, f = {}, io.open(file, "r")
   if not f then return t end
   for line in f:lines() do
     local terminal, note = line:match("^(%S+) (%S+)$")
@@ -164,9 +169,9 @@ local function read_pairs(name)
   f:close()
   return t
 end
-local function write_pairs(name, t)
-  if not next(t) then os.remove(pairs_file(name)) return true end
-  local f = io.open(pairs_file(name), "w")
+local function write_pairs(file, t)
+  if not next(t) then os.remove(file) return true end
+  local f = io.open(file, "w")
   if not f then return false end
   for terminal, note in pairs(t) do f:write(terminal, " ", note, "\n") end
   return f:close() and true or false
@@ -193,7 +198,7 @@ local function note_block(name)
 end
 
 -- Put a note in the place of each terminal in <dead>. The pair is on disk before the terminal is taken out.
-local function put_notes(session_id, name, dead, blocks, notes)
+local function put_notes(session_id, name, dead, blocks, notes, file)
   local r = rex.exec({ SELF, "state", name }, { env = ENV, timeout = 10 })
   if not (r and r.ok and r.stdout:match("^asleep")) then return end
   local view = rex.call("session.view", { session_id = session_id }) or {}
@@ -219,11 +224,11 @@ local function put_notes(session_id, name, dead, blocks, notes)
     end
     if note then
       taken[note], notes[b.block_id] = true, note
-      if write_pairs(name, notes) then
+      if write_pairs(file, notes) then
         _, err = rex.call("session.detach_block", { session_id = session_id, block_id = b.block_id })
         if not err then to[b.block_id] = note end
       else
-        err = "cannot write " .. pairs_file(name)
+        err = "cannot write " .. file
       end
     end
     if err then rex.log("warn", ("rex-sandbox: could not say that %s is asleep: %s"):format(name, tostring(err))) end
@@ -233,7 +238,7 @@ end
 
 -- Give the terminals in <back> their place again, and close their notes. One whose note you closed gets a tab
 -- of its own: what runs in it is never lost.
-local function put_back(session_id, name, back, blocks, notes)
+local function put_back(session_id, name, back, blocks, notes, file)
   local view = rex.call("session.view", { session_id = session_id }) or {}
   local placed, to = {}, {}
   for _, b in ipairs(blocks) do if b.window_id then placed[b.block_id] = true end end
@@ -253,16 +258,16 @@ local function put_back(session_id, name, back, blocks, notes)
           anchor_block_id = note, direction = "horizontal", side = "after" })
       end
     end
+    if not err and note then
+      to[note] = b.block_id
+      _, err = rex.call("block.close", { session_id = session_id, block_id = note })
+    end
     if err then
       -- The pair stays, so the next look tries again.
-      rex.log("warn", ("rex-sandbox: a terminal of %s is not back in its tab: %s"):format(name, tostring(err)))
+      rex.log("warn", ("rex-sandbox: a tab of %s is not as it was: %s"):format(name, tostring(err)))
     else
-      if note then
-        rex.call("block.close", { session_id = session_id, block_id = note })
-        to[note] = b.block_id
-      end
       notes[b.block_id] = nil
-      write_pairs(name, notes)
+      write_pairs(file, notes)
     end
   end
   settle(session_id, view, to)
@@ -274,7 +279,8 @@ end
 local function look(session_id)
   local name, host_id, blocks = sandbox_of(session_id)
   if not name then return end
-  local notes = read_pairs(name)
+  local file = pairs_file(name, session_id)
+  local notes = read_pairs(file)
   local dead, back, there = {}, {}, {}
   for _, b in ipairs(blocks) do
     there[b.block_id] = true
@@ -286,9 +292,9 @@ local function look(session_id)
       end
     end
   end
-  for terminal in pairs(notes) do if not there[terminal] then notes[terminal] = nil write_pairs(name, notes) end end
-  if #back > 0 then put_back(session_id, name, back, blocks, notes) end
-  if #dead > 0 then put_notes(session_id, name, dead, blocks, notes) end
+  for terminal in pairs(notes) do if not there[terminal] then notes[terminal] = nil write_pairs(file, notes) end end
+  if #back > 0 then put_back(session_id, name, back, blocks, notes, file) end
+  if #dead > 0 then put_notes(session_id, name, dead, blocks, notes, file) end
 end
 
 -- One at a time per session: its terminals lose their host together, and each says so.
