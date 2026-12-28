@@ -300,9 +300,11 @@ echo "ok (a wake that fails is said, and Enter tries again)"
 rm -f "$tmp/calls"
 printf '\n' >"$tmp/enter"
 SLOW=1 HERE="$here" LEFT=1 ENDS="0 0" T=$tmp REX_SANDBOX_HOME="$tmp/state" perl -e '
-  use POSIX; my $p = fork; if (!$p) { POSIX::setsid(); exec @ARGV } sleep 1; kill "HUP", -$p; kill "KILL", -$p; waitpid $p, 0' bash -c '
+  use POSIX; my $p = fork; if (!$p) { POSIX::setsid(); exec @ARGV }
+  for (1 .. 150) { last if -s "$ENV{T}/calls"; select(undef, undef, undef, 0.1) }
+  kill "HUP", -$p; kill "KILL", -$p; waitpid $p, 0' bash -c '
   . "$HERE/bin/rex-sandbox"; REX=true SELF=$T/fake-self; cmd_asleep api-fix <"$T/enter"' >/dev/null 2>&1 || true
-sleep 2
+for _ in 1 2 3 4 5 6 7 8 9 10; do case "$(calls)" in *done,) break ;; esac; sleep 1; done
 case "$(calls)" in *done,) ;; *) fail "the note closes first" "$(calls)" ;; esac
 echo "ok (the note closes first: the wake goes on)"
 
