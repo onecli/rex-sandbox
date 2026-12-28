@@ -22,6 +22,7 @@ fail() {
 tabs() {
   rm -rf "$tmp/sessions" && mkdir -p "$tmp/sessions"
   cat >"$tmp/init.lua" <<EOF
+local program, ask
 local on, every, opened, closed, asked, active = {}, nil, {}, {}, 0, "w1"
 local provider = "asleep"
 local t1 = { block_id = "t1", label = "shell", host = "h1", window_id = "w1" }
@@ -51,7 +52,7 @@ local fake = {
   args = { state = "$tmp", self = "rex-sandbox", icon = "⛵", env = "{}" }, json = rex.json,
   log = function() end, sleep = function() end, stop = function() end,
   on = function(name, f) on[name] = f end,
-  every = function(_, f) every = f end,
+  every = function(s, f) if s == 20 then ask = f else every = f end end,
   exec = function() asked = asked + 1; return { ok = true, stdout = provider .. "\n" } end,
   call = function(method, a)
     if method == "hosts.list" then return { hosts = { { id = "h1", label = "api-fix", endpoints = { "ssh://api-fix.rex-sandbox/x" } } } } end
@@ -65,6 +66,7 @@ local fake = {
       blocks[#blocks + 1] = { block_id = "a" .. #opened, label = b.label, window_id = w }
       return { block_ids = { "a" .. #opened } }
     end
+    if method == "block.method" then return program end
     if method == "session.new_window" then
       opened[#opened + 1] = a.layout.block.label .. " in a new tab"
       blocks[#blocks + 1] = { block_id = "a" .. #opened, label = a.layout.block.label, window_id = "n" .. #opened }
@@ -132,6 +134,18 @@ tabs "asleep: a note takes the terminal's place, and gives it back" '
   is("the focus", focus.w1, "t1")
   lost()
   is("asleep again", #opened, 2)'
+tabs "the note runs under the name of the agent that was open, for its icon" '
+  program = { foreground = { name = "claude", argv0 = "/usr/local/bin/claude" } }
+  ask()
+  program = nil
+  ask()
+  lost()
+  is("opened", opened[1], "Asleep api-fix in w1:rex-sandbox asleep api-fix claude")
+  back()
+  program = { foreground = { name = "bash", argv0 = "-bash" } }
+  ask()
+  lost()
+  is("a shell", opened[2], "Asleep api-fix in w1:rex-sandbox asleep api-fix")'
 tabs "two tabs: each has its note, and you stay on yours" '
   local t2 = { block_id = "t2", label = "shell", host = "h1", window_id = "w2" }
   blocks[2], focus.w2, active = t2, "t2", "w2"
@@ -386,14 +400,27 @@ remember save
 echo later >"$tmp/boot"
 remember save
 [ -e "$home/a b/started" ] && [ "$(basename "$(cat "$home/c/started")")" = c ] || fail "keep" "not started: $(ls "$home/a b" "$home/c")"
-grep -q said "$home/.config/rex-sandbox/keep-3.log" || fail "keep" "no log"
+grep -q said "$home"/.config/rex-sandbox/keep-*.log || fail "keep" "no log"
 rm "$home/c/started"
 remember save
 [ ! -e "$home/c/started" ] || fail "keep" "started twice on one machine"
 (cd "$home/c" && remember drop)
-[ "$(remember kept)" = "$(printf '%s\techo one >started' "$(cd "$home/a b" && pwd)")" ] || fail "drop" "$(remember kept)"
+[ "$(remember kept | cut -f1,2)" = "$(printf '%s\techo one >started' "$(cd "$home/a b" && pwd)")" ] || fail "drop" "$(remember kept)"
+printf '#!/bin/sh\nprintf "%%s|" "$@" >args\n' >"$home/c/say"
+chmod +x "$home/c/say"
+(cd "$home/c" && bash "$here/sandbox/remember.sh" kept >/dev/null; env HOME="$home" PATH="$tmp/bin:$PATH" BOOT_ID="$tmp/boot" bash "$here/sandbox/remember.sh" keep ./say 'hello world' '$x;' >/dev/null)
+echo third >"$tmp/boot"
+mv "$tmp/bin/systemd-run" "$tmp/systemd-run"
+printf '#!/bin/sh\necho no bus >&2; exit 1\n' >"$tmp/bin/systemd-run"
+chmod +x "$tmp/bin/systemd-run"
+remember save
+grep -q 'no bus' "$home"/.config/rex-sandbox/keep-*.log || fail "keep" "a start that failed is not said"
+mv "$tmp/systemd-run" "$tmp/bin/systemd-run"
+remember save
+[ "$(cat "$home/c/args" 2>/dev/null)" = 'hello world|$x;|' ] || fail "keep" "not tried again, or its arguments changed: $(cat "$home/c/args" 2>/dev/null)"
+echo "ok (a start that failed is tried again, and arguments stay as they were)"
 echo now >"$tmp/boot"
-rm -f "$note.since" "$home/.config/rex-sandbox/keep"
+rm -f "$note.since" "$home"/.config/rex-sandbox/keep*
 echo "ok (what is on the list starts once on each new machine, each in its folder, and one that fails stops no other)"
 
 # Noting it reads /proc, so on Linux only (CI runs both).
@@ -420,4 +447,23 @@ EOF
   remember save
   ! grep -q block:8 "$note" || fail "noting" "a terminal that never came back is kept for good"
   echo "ok (a terminal that is not back yet is remembered for ten minutes on the new machine)"
+  # Each agent as it runs: the program in front of a login shell. Codex keeps its conversation's file open, and
+  # Cursor is node under another name.
+  id=0198aaaa-bbbb-cccc-dddd-eeeeffff0000
+  printf '#!/bin/bash\nexec 7>"$HOME/rollout-2026-12-28T10-00-00-%s.jsonl"\nsleep 4\n' "$id" >"$tmp/bin/codex"
+  for a in opencode pi; do printf '#!/bin/sh\nsleep 4\n' >"$tmp/bin/$a"; done
+  printf '#!/bin/bash\nexec -a /x/bin/cursor-agent sleep 4\n' >"$tmp/bin/cursor-agent"
+  noted() { # <agent and options> <what the note has after the folder>
+    rm -f "$note"
+    env HOME="$home" PATH="$tmp/bin:$PATH" REX_BLOCK=block:7 A="$1" script -qec 'bash -c "cd $HOME/web; $A; true"' /dev/null >/dev/null 2>&1 </dev/null &
+    sleep 1
+    remember save
+    [ "$(cut -d"$(printf '\037')" -f3- "$note" | tr '\037' '|')" = "$home/web|$2" ] || fail "noting ${1%% *}" "$(tr '\037' '|' <"$note")"
+    wait
+  }
+  noted "codex --sandbox read-only fix-it" "codex|$id|--sandbox read-only"
+  noted "opencode --model a/b" "opencode||--model a/b"
+  noted "pi --provider x hello" "pi||--provider x"
+  noted "cursor-agent" "cursor-agent||"
+  echo "ok (Codex, OpenCode, Pi and Cursor are noted as they run)"
 fi

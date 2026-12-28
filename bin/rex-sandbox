@@ -1117,7 +1117,15 @@ cmd_delete() {
 # The note that "tabs" puts in the place of a terminal whose sandbox fell asleep, on this computer. Enter wakes
 # the sandbox. "tabs" then gives the terminal its place back and closes this. When none of them is left,
 # a new terminal in the sandbox takes this one's place.
-cmd_asleep() { # name
+cmd_asleep() { # name [program]
+  # Rex gives a tab the icon of the program in front, which it knows by the name it was started under. So the note
+  # runs under the name of what was open in this terminal. It has to be a job of its own, and no shell: Rex would
+  # see the "login" around it, or show a shell as one.
+  if [ -n "${2:-}" ] && command -v perl >/dev/null 2>&1; then
+    set -m
+    (exec -a "$2" perl -e '$SIG{$_} = "IGNORE" for qw(INT TSTP); system(@ARGV); exit($? >> 8)' "$SELF" asleep "$1")
+    exit
+  fi
   local name=$1 key hid why="" view
   have_session "$name"
   trap 'kill "$view" 2>/dev/null; printf "\033[?25h"' EXIT
@@ -1156,7 +1164,7 @@ asleep_note() { # name why
 # The steps of the wake that is under way, as they happen (wake_step). Returns 1 at once when there is none, and
 # 0 when it failed or took over a minute and a half.
 wake_view() { # name
-  local f=$STATE/sessions/$1.waking now at step i=0 first="" keys starts n k mark took label spin
+  local f=$STATE/sessions/$1.waking now at step i=0 first="" keys starts n k mark took label hint spin
   spin=('\0342\0240\0213' '\0342\0240\0231' '\0342\0240\0271' '\0342\0240\0270' '\0342\0240\0274' '\0342\0240\0264' '\0342\0240\0246' '\0342\0240\0247' '\0342\0240\0207' '\0342\0240\0217')
   while now=$(now_ms); do
     keys=() starts=()
@@ -1168,17 +1176,18 @@ wake_view() { # name
     printf '\033[H\n\n   \033[1mWaking %s\033[0m  \033[2m%d s\033[0m\033[K\n\n' "$1" $(((now - starts[0]) / 1000))
     for k in 0 1 2; do
       case $k in
-        0) label="Boat starts the sandbox" ;;
+        0) label="Boat starts the sandbox" hint="" ;;
         1) label="The vault connects" ;;
         # Rex tries a host it lost again by a clock of its own. Nothing asked of it makes it try sooner.
-        2) label="Rex reconnects your terminals"; [ "$n" -lt 3 ] || label="$label (up to 30 s)" ;;
+        2) label="Rex reconnects your terminals" hint=" (up to 30 s)" ;;
       esac
       if [ $((k + 1)) -lt "$n" ]; then
         took=$((starts[k + 1] - starts[k]))
         printf '   \033[32m\342\234\223\033[0m %-32s \033[2m%d.%d s\033[0m\033[K\n' "$label" $((took / 1000)) $((took % 1000 / 100))
       elif [ $((k + 1)) = "$n" ]; then
         mark=${spin[i % 10]}
-        printf '   \033[36m%b\033[0m %s\033[K\n' "$mark" "$label"
+        took=$((now - starts[k]))
+        printf '   \033[36m%b\033[0m %-32s \033[2m%d.%d s%s\033[0m\033[K\n' "$mark" "$label" $((took / 1000)) $((took % 1000 / 100)) "$hint"
       else
         printf '   \033[2m\302\267 %s\033[0m\033[K\n' "$label"
       fi

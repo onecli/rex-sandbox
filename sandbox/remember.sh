@@ -37,7 +37,7 @@ $(ps -t "$1" -o pid=,ppid=,stat=,comm=,args= 2>/dev/null | awk -v p="$2" '
   END { print agent != "" ? agent : first }')
 EOF
   dir=$(readlink "/proc/$2/cwd")
-  case "$comm" in claude | jcode | codex | opencode | pi | cursor-agent) dir=$(readlink "/proc/$pid/cwd") ;; esac
+  case "$comm" in claude | jcode | codex | opencode | pi | cursor-agent) a=$(readlink "/proc/$pid/cwd") && dir=$a ;; esac
   case "$dir" in *$'\n'* | *"$SEP"*) dir=$HOME ;; esac
   printf '%s%s' "$dir" "$SEP"
   [ -n "$pid" ] || { printf '%s%s' "$SEP" "$SEP"; return; }
@@ -70,31 +70,51 @@ EOF
   printf '%s%s%s%s%s' "$comm" "$SEP" "$id" "$SEP" "${opts# }"
 }
 
+# One word is a line for the shell, several are a command and its arguments, kept apart as they were given.
+line_of() {
+  local cmd=$1
+  [ $# -eq 1 ] || { cmd=$(printf '%q ' "$@"); cmd=${cmd% }; }
+  printf '%s%s%s' "$PWD" "$SEP" "$cmd"
+}
 keep() { # command...
-  local line="$PWD$SEP$*"
+  local line
   [ $# -gt 0 ] || { echo "usage: remember.sh keep <command...>" >&2; return 1; }
+  line=$(line_of "$@")
   case "$line" in *$'\n'*) echo "one line, please: put it in a script" >&2; return 1 ;; esac
-  grep -qxF -- "$line" "$KEEP" 2>/dev/null || (umask 077; printf '%s\n' "$line" >>"$KEEP")
-  echo "Starts again after a long sleep, in $PWD: $*"
+  lock
+  umask 077
+  # Not started now, so it counts as started on this machine.
+  printf '%s%s%s\n' "$(boot)" "$SEP" "$line" >>"$KEEP.done"
+  grep -qxF -- "$line" "$KEEP" 2>/dev/null || printf '%s\n' "$line" >>"$KEEP"
+  echo "Starts again after a long sleep, in $PWD: ${line#*"$SEP"}"
 }
 drop() { # [command...]
   [ -f "$KEEP" ] || return 0
-  if [ $# -gt 0 ]; then grep -vxF -- "$PWD$SEP$*" "$KEEP" >"$KEEP.new"
+  lock
+  umask 077
+  if [ $# -gt 0 ]; then grep -vxF -- "$(line_of "$@")" "$KEEP" >"$KEEP.new"
   else D="$PWD$SEP" awk 'index($0, ENVIRON["D"]) != 1' "$KEEP" >"$KEEP.new"; fi
   mv "$KEEP.new" "$KEEP"
 }
-kept() { [ ! -f "$KEEP" ] || tr '\037' '\t' <"$KEEP"; }
+log_of() { echo "$C/keep-$(printf '%s' "$1" | cksum | cut -d' ' -f1).log"; }
+kept() {
+  local line
+  while IFS= read -r line; do printf '%s\t%s\t%s\n' "${line%%"$SEP"*}" "${line#*"$SEP"}" "$(log_of "$line")"; done 2>/dev/null <"$KEEP"
+}
 
-# Start what is on the list, each in its folder and by itself, so that one that fails stops no other. As a service of
-# yours, because what the watcher starts ends with the watcher. Its output is in ~/.config/rex-sandbox/keep-<n>.log.
-start_kept() {
-  local dir cmd n=0
-  while IFS=$SEP read -r dir cmd; do
-    n=$((n + 1))
-    [ -n "$cmd" ] && [ -d "$dir" ] || continue
-    XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)} systemd-run --user --quiet --collect --unit "rex-sandbox-keep-$n" \
-      -p RemainAfterExit=yes -p KillMode=process --working-directory="$dir" \
-      bash -lc 'exec >"$1" 2>&1; eval "$2"' keep "$C/keep-$n.log" "$cmd" </dev/null >/dev/null 2>&1
+# Start what is on the list and was not started on this machine yet, each in its folder and by itself, so that one
+# that fails stops no other. One that could not be started is tried again at the next round. As a service of yours,
+# because what the watcher starts ends with the watcher.
+start_kept() { # start-of-the-machine
+  local line log why
+  while IFS= read -r line; do
+    [ -n "$line" ] && ! grep -qxF -- "$1$SEP$line" "$KEEP.done" 2>/dev/null || continue
+    log=$(log_of "$line")
+    why=$(XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)} systemd-run --user --quiet --collect --unit "$(basename "$log" .log | sed 's/^/rex-sandbox-/')" \
+      -p RemainAfterExit=yes -p KillMode=process --working-directory="${line%%"$SEP"*}" \
+      bash -lc 'exec >"$1" 2>&1; eval "$2"' keep "$log" "${line#*"$SEP"}" </dev/null 2>&1) ||
+      { printf 'It could not be started, and is tried again: %s\n' "$why" >"$log"; continue; }
+    (umask 077; printf '%s%s%s\n' "$1" "$SEP" "$line" >>"$KEEP.done")
   done 2>/dev/null <"$KEEP"
 }
 
@@ -122,8 +142,8 @@ EOF
   if [ "$at" != "$now" ]; then
     since=$(date +%s)
     echo "$now $since" >"$NOTE.since"
-    [ -z "$at" ] || start_kept
   fi
+  start_kept "$now"
   while IFS= read -r line; do
     case "$seen" in *" ${line%%"$SEP"*} "*) continue ;; esac
     [ $(($(date +%s) - since)) -lt 600 ] || continue

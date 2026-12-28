@@ -192,9 +192,28 @@ local function settle(session_id, view, to)
   end
 end
 
-local function note_block(name)
+-- What is open in each terminal: <block> = "claude". Asked while its sandbox is awake, for the note's icon.
+local programs = {}
+local SHELLS = { bash = true, zsh = true, sh = true, fish = true, dash = true, login = true }
+local function ask_programs(session_id)
+  local name, host_id, blocks = sandbox_of(session_id)
+  if not name then return end
+  for _, b in ipairs(blocks) do
+    if b.host == host_id and b.window_id and not b.availability then
+      local p = rex.call("block.method", { session_id = session_id, block_id = b.block_id, method = "process" })
+      local f = type(p) == "table" and p.foreground
+      -- No answer changes nothing: it may be on its way to sleep.
+      if f then
+        local label = tostring(f.script or f.argv0 or f.name or ""):match("([%w._-]+)$")
+        programs[b.block_id] = label and not SHELLS[(label:gsub("^-", ""))] and label:sub(1, 1) ~= "-" and label or nil
+      end
+    end
+  end
+end
+
+local function note_block(name, block_id)
   return { block = { flavor = SHELL, label = "Asleep " .. name,
-    options = { shell = "none", command = { SELF, "asleep", name }, env = ENV } } }
+    options = { shell = "none", command = { SELF, "asleep", name, programs[block_id] }, env = ENV } } }
 end
 
 -- Put a note in the place of each terminal in <dead>. The pair is on disk before the terminal is taken out.
@@ -221,7 +240,7 @@ local function put_notes(session_id, name, dead, blocks, notes, file)
       local res
       res, err = rex.call("session.new_split", {
         session_id = session_id, anchor_id = b.block_id, direction = "horizontal", side = "after", focus = false,
-        layout = note_block(name),
+        layout = note_block(name, b.block_id),
       })
       note = res and res.block_ids and res.block_ids[1]
     end
@@ -318,6 +337,13 @@ rex.on("block_availability_changed", function(ctx) look_at(ctx.session_id) end)
 -- No sandbox's session on this server at two looks in a row, a minute apart: stop. The server's sessions may
 -- still be coming back when this starts, so the first look is a minute in.
 local empty = 0
+rex.every(20, function()
+  local hosts = sandbox_hosts()
+  local list = rex.call("session.list", {})
+  for _, s in ipairs(list and list.sessions or {}) do
+    if hosts[plain(s.label)] then pcall(ask_programs, s.session_id) end
+  end
+end)
 rex.every(60, function()
   local hosts = sandbox_hosts()
   local list = rex.call("session.list", {})

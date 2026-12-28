@@ -32,8 +32,9 @@ self_extend() { boat extend "$ID" --ttl "$TTL" --json >/dev/null 2>&1; }
 
 # CPU used by the Rex server and every program in its terminals, in microseconds. Rex keeps each terminal in its
 # own cgroup under rex.service, so this leaves out system daemons, the provider's commands and this script.
-CG=/sys/fs/cgroup/user.slice/user-$(id -u).slice/user@$(id -u).service/app.slice/rex.service/cpu.stat
-cpu_usec() { awk '/^usage_usec/{print $2; f=1} END{if(!f) print 0}' "$CG" 2>/dev/null || echo 0; }
+# What remember.sh started again after a sleep counts as it did in the terminal it came from.
+CG=/sys/fs/cgroup/user.slice/user-$(id -u).slice/user@$(id -u).service/app.slice
+cpu_usec() { cat "$CG"/rex.service/cpu.stat "$CG"/rex-sandbox-keep-*.service/cpu.stat 2>/dev/null | awk '/^usage_usec/{n += $2} END{printf "%.0f\n", n}'; }
 
 # This sandbox's id. Asked again at every start, never read from a file: a sandbox made from a saved image
 # has another id than the one the image was saved from.

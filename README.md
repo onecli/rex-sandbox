@@ -211,7 +211,8 @@ with `api-fix is asleep`. Only `wake`, the palette's **Open** and Enter in a sle
 tabs as failed, because their host cannot be reached. Within seconds of the stop, however it was stopped, a note that says `api-fix is asleep` takes the place of each terminal, in the same tab. Press Enter: the
 note shows the steps while they happen (Boat starts the sandbox, the vault connects, Rex reconnects your
 terminals), and then your terminal is there again. The steps show in every tab of the sandbox, also when you
-wake it from the palette or a shell. The note is a pane on your computer. Close it and the terminal gets a new
+wake it from the palette or a shell. The note keeps the icon of the agent that
+was open. It is a pane on your computer. Close it and the terminal gets a new
 tab once the sandbox is awake. The helper `rex-sandbox tabs` opens it, after asking the provider, so it does not
 show when only your own network is down. The app's **Retry** button does not wake a sandbox.
 
@@ -226,7 +227,7 @@ another machine and its programs are gone, so each terminal is brought back by w
   An agent you had quit stays quit.
 - Another program, such as a development server, is named and not started again, unless you list it. In its folder:
   `bash ~/.config/rex-sandbox/remember.sh keep ./demo.sh`. The list belongs to the sandbox, each line has a folder and a
-  command, and they start side by side with a log each (`~/.config/rex-sandbox/keep-<n>.log`). `kept` shows the list and
+  command, and they start side by side with a log each. `kept` shows the list with the logs, and
   `drop` takes the lines of the folder off it. Give each its own port.
 - What was on the screen of a plain shell, and `/tmp`, are gone.
 
