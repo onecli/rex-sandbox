@@ -51,6 +51,17 @@ local function refused_lately(name)
   return at ~= nil and os.time() - at < 60
 end
 
+-- The size the Rex app gave the terminal it opened on this computer, once it has one (a second at most).
+-- The terminal put on the sandbox is made at that size: the Rex app 1.0.2 draws a tab on another host at
+-- the size the terminal was made with, so one made at the default 80 by 24 wraps every longer line.
+local function size_of(session_id, block_id)
+  for _ = 1, 10 do
+    local s = rex.call("block.method", { session_id = session_id, block_id = block_id, method = "size" })
+    if type(s) == "table" and s.owner and s.columns and s.rows then return { columns = s.columns, rows = s.rows } end
+    rex.sleep(0.1)
+  end
+end
+
 -- Put <layout> beside the block, then close the block, so the new one takes its place and is focused. The
 -- block may not be in a window yet when the event arrives, and the server reaches a host on first use, so
 -- both are waited for: 4 seconds at most, and no longer once rex-sandbox's connect has turned the sandbox
@@ -101,7 +112,9 @@ rex.on("block_created", function(ctx, ev)
   local host_id = name and sandbox_hosts()[name]
   if not host_id then return end
   if awake(name) then
-    local ok, err = replace(ctx.session_id, ev.block_id, { block = { flavor = SHELL, host = host_id } }, name)
+    local size = size_of(ctx.session_id, ev.block_id)
+    local ok, err = replace(ctx.session_id, ev.block_id,
+      { block = { flavor = SHELL, host = host_id, options = size and { size = size } or nil } }, name)
     if ok then return end
     rex.log("info", ("rex-sandbox: %s did not answer (%s), so it is woken"):format(name, tostring(err)))
   end
