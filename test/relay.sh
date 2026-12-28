@@ -113,6 +113,16 @@ rm "$tmp/asked"
 [ ! -e "$tmp/asked" ] || fail "it asked although the sandbox had answered"
 echo "ok ($case)"
 
+# A perl without the modules it needs hands over to nc, with the address alone.
+case=no-modules
+mkdir -p "$tmp/lib" "$tmp/nc"
+echo 'die "not here\n";' >"$tmp/lib/Socket.pm"
+printf '#!/bin/sh\necho "nc $*"\n' >"$tmp/nc/nc"
+chmod +x "$tmp/nc/nc"
+out=$(PATH="$tmp/nc:$PATH" perl -I "$tmp/lib" "$relay" 127.0.0.1 22 "$tmp/ask" state x </dev/null)
+[ "$out" = "nc 127.0.0.1 22" ] || fail "nc was started as '$out'"
+echo "ok ($case)"
+
 # Nobody listens there: the relay ends with a reason and a failure, at once.
 case=refused
 kill "$spid"

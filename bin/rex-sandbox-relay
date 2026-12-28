@@ -23,7 +23,7 @@ BEGIN {
     Fcntl->import(qw(F_GETFL F_SETFL O_NONBLOCK));
     require Errno;
     1;
-  } or exec "nc", @ARGV;
+  } or exec "nc", @ARGV[0, 1];
 }
 
 my ($host, $port, @ask) = @ARGV;
