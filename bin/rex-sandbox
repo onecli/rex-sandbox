@@ -33,7 +33,9 @@ mkdir -p "$STATE/sessions" "$STATE/ssh.d" "$STATE/known_hosts.d"
 if [ -f "$STATE/config" ]; then
   while IFS='=' read -r k v; do
     case "$k" in
-      VAULT | SERVICES | SIZE | IDLE_MINUTES | CLOSE_MINUTES | IMAGE | CUSTOM | ONECLI | REX | KIND | PROVIDER | BOAT_ENVIRONMENT | TABS | LOADER)
+      VAULT | SERVICES | SIZE | IDLE_MINUTES | CLOSE_MINUTES | IMAGE | CUSTOM | ONECLI | REX | KIND | PROVIDER | BOAT_ENVIRONMENT | TABS | LOADER | ICON)
+        # An empty ICON means no mark, so REX_SANDBOX_ICON= wins over the file as any set variable does.
+        [ "$k" = ICON ] && [ -n "${REX_SANDBOX_ICON+set}" ] && continue
         eval "cur=\${REX_SANDBOX_$k:-}"
         # shellcheck disable=SC2154
         [ -n "$cur" ] || export "REX_SANDBOX_$k=$v"
@@ -55,6 +57,15 @@ PROVIDER=${REX_SANDBOX_PROVIDER:-boat}
 
 # shellcheck source=../providers/boat.sh
 . "$ROOT/providers/$PROVIDER.sh" || { echo "rex-sandbox: no provider named $PROVIDER" >&2; exit 2; }
+
+# The mark before a session's name in the Rex app, so a session that runs in a sandbox is told from one on
+# this computer at a glance: the provider's own (PROVIDER_ICON), or REX_SANDBOX_ICON. Set and empty: none.
+# Only the Rex session carries it. The sandbox, its host and every rex-sandbox command keep the plain name.
+ICON=${REX_SANDBOX_ICON-${PROVIDER_ICON:-}}
+rex_label() { printf '%s' "${ICON:+$ICON }$1"; }
+# For jq: a session's label without such a mark (any run of characters that are not plain ASCII, then
+# spaces), so a session is found by its sandbox's name whichever mark it was made with, or none.
+JQ_PLAIN='def plain: sub("^[^ -~]+ +"; "");'
 
 JSON=""
 say() { echo "rex-sandbox: $*" >&2; }
@@ -102,7 +113,7 @@ rex_host_id() { # name address
 # host <hostid> and how many it has: "<id> <on host> <all>" per line.
 rex_sessions_by_host() { # name hostid
   local s
-  for s in $("$REX" api call session.list 2>/dev/null | jq -r --arg l "$1" '.sessions // [] | sort_by(.label != $l) | .[].session_id'); do
+  for s in $("$REX" api call session.list 2>/dev/null | jq -r --arg l "$1" "$JQ_PLAIN"' .sessions // [] | sort_by((.label | plain) != $l) | .[].session_id'); do
     "$REX" api call session.list_blocks "$(jq -cn --arg s "$s" '{session_id: $s}')" 2>/dev/null |
       jq -r --arg s "$s" --arg h "$2" '"\($s) \([.blocks[]? | select(.host == $h)] | length) \(.blocks | length)"'
   done
@@ -144,7 +155,7 @@ rex_open_tab() { # name hostid [session] [behind]
     done <<EOF
 $(rex_sessions_by_host "$name" "$hid")
 EOF
-    line=$("$REX" api call session.list 2>/dev/null | jq -r --arg l "$name" '[.sessions[]? | select(.label == $l) | .session_id][0] // empty')
+    line=$("$REX" api call session.list 2>/dev/null | jq -r --arg l "$name" "$JQ_PLAIN"' [.sessions[]? | select((.label | plain) == $l) | .session_id][0] // empty')
     if [ -n "$line" ] && [ "$("$REX" api call session.list_blocks "$(jq -cn --arg s "$line" '{session_id: $s}')" 2>/dev/null | jq '.blocks | length')" = 0 ]; then
       sid=$line
     fi
@@ -160,7 +171,7 @@ EOF
         return 0
       }
     else
-      r=$("$REX" api call session.create "$(jq -cn --arg n "$name" --argjson l "$layout" '{label: $n, initial_windows: [{layout: $l}]}')" 2>&1) &&
+      r=$("$REX" api call session.create "$(jq -cn --arg n "$(rex_label "$name")" --argjson l "$layout" '{label: $n, initial_windows: [{layout: $l}]}')" 2>&1) &&
         { printf '%s' "$r" | jq -r '.session_id // empty'; return 0; }
     fi
     case "$r" in *"not been reached"*) ;; *) say "Rex did not open the tab: $(printf '%s' "$r" | tail -1)"; return 1 ;; esac
@@ -467,7 +478,7 @@ json_args() { if [ $# -eq 0 ]; then echo '[]'; else printf '%s\0' "$@" | jq -Rsc
 start_in_tab() { # name [options of new...]
   local name=$1 sid cmd r
   shift
-  sid=$("$REX" api call session.create "$(jq -cn --arg n "$name" '{label: $n}')" 2>/dev/null | jq -r '.session_id // empty')
+  sid=$("$REX" api call session.create "$(jq -cn --arg n "$(rex_label "$name")" '{label: $n}')" 2>/dev/null | jq -r '.session_id // empty')
   [ -n "$sid" ] || die "Rex did not make the session $name"
   # The tab is started by the Rex server, with its environment, not this one: settings given here as
   # REX_SANDBOX_* variables go with the command (env), so they hold in the tab as well.

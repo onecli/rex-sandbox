@@ -34,10 +34,16 @@ local function sandbox_hosts()
   return found
 end
 
+-- A session's label without the mark rex-sandbox puts before a sandbox's name (REX_SANDBOX_ICON): a run of
+-- bytes that are not plain ASCII, then spaces. What is left is the sandbox's name.
+local function plain(label)
+  return (tostring(label or ""):gsub("^[\128-\255]+%s+", ""))
+end
+
 local function session_label(session_id)
   local list = rex.call("session.list", {})
   for _, s in ipairs(list and list.sessions or {}) do
-    if s.session_id == session_id then return s.label end
+    if s.session_id == session_id then return plain(s.label) end
   end
 end
 
@@ -129,7 +135,7 @@ rex.every(60, function()
   local hosts = sandbox_hosts()
   local list = rex.call("session.list", {})
   for _, s in ipairs(list and list.sessions or {}) do
-    if hosts[s.label] then empty = 0 return end
+    if hosts[plain(s.label)] then empty = 0 return end
   end
   empty = empty + 1
   if empty >= 2 then rex.stop(0) end

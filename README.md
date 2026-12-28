@@ -102,7 +102,11 @@ loads its config) sees each new terminal of a sandbox's session and puts one on 
 half a second later in our tests. When the sandbox is asleep, the tab says so, wakes it, and gives way to
 a terminal in the sandbox, about 2 seconds after a short sleep. The helper runs only while your Rex server
 has a sandbox's session, and ends a minute or two after the last one. A session is a sandbox's while it
-carries the sandbox's name: renamed, its new tabs stay on your computer.
+carries the sandbox's name, with or without the mark before it: renamed, its new tabs stay on your computer.
+
+**A sandbox's session has a mark before its name**, `⛵ api-fix` for one on Boat, so you tell it from a
+session on your computer at a glance. Only the Rex session carries it: the sandbox, its host and every
+`rex-sandbox` command use the plain name. `ICON=` in the config file, or `REX_SANDBOX_ICON=`, leaves it out.
 
 **New Session** takes the app to the new session at once, before the sandbox exists. Its first tab, titled
 "Starting api-fix", draws a vault door in pixels with one gold bolt for each step, and the steps with their
@@ -213,6 +217,7 @@ require("rex_sandbox").setup{
 | | | `BOAT_ENVIRONMENT` | `rex-sandbox`, made for you |
 | | | `KIND` | `claude` (the agent OneCLI sets the session up for) |
 | | | `TABS` | `auto`: the tab on your computer's Rex when it is 1.1 or later. `sandbox`: the 1.0 way |
+| | | `ICON` | the mark before a session's name in the Rex app. Boat's is `⛵`. `ICON=` for none |
 | | | `LOADER` | `door`: New Session's tab draws the vault door. `plain`: the steps as lines |
 | `cli` | | | `rex-sandbox` |
 | `label`, `category`, `keys` | | | how the actions are named, grouped and bound |
