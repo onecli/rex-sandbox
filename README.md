@@ -107,6 +107,8 @@ carries the sandbox's name, with or without the mark before it: renamed, its new
 **A sandbox's session has a mark before its name**, `⛵ api-fix` for one on Boat, so you tell it from a
 session on your computer at a glance. Only the Rex session carries it: the sandbox, its host and every
 `rex-sandbox` command use the plain name. `ICON=` in the config file, or `REX_SANDBOX_ICON=`, leaves it out.
+Any other value is a mark of your own, such as `ICON=[boat]`. A session keeps the mark it was made with, and is
+still found by its sandbox's name after you change the setting.
 
 **New Session** takes the app to the new session at once, before the sandbox exists. Its first tab, titled
 "Starting api-fix", draws a vault door in pixels with one gold bolt for each step, and the steps with their
@@ -520,12 +522,13 @@ sh test/check.sh                                                     # the plugi
 sh test/install.sh                                                   # the installer, in pretend home folders
 sh test/relay.sh                                                     # the relay, against a service on this computer
 sh test/pack.sh                                                      # the first command: what is sent, and its size
+sh test/icon.sh                                                      # the mark before a session's name, and finding the session under any mark
 rex do test/smoke.lua plugin=$PWD/rex_sandbox.lua action=sessions    # one action, prompts answered by arguments
 shellcheck -S warning bin/rex-sandbox examples/custom.sh install.sh providers/*.sh sandbox/setup.sh sandbox/rex-sandbox-watch test/*.sh
 ```
 
 Every pull request into `main` runs the same checks in CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)):
-shellcheck and a syntax check of every script on Linux, then the four tests on Linux and on macOS, with the
+shellcheck and a syntax check of every script on Linux, then the five tests on Linux and on macOS, with the
 stable Rex release. They need no Boat, no OneCLI and no Rex server. `main` takes changes only through a pull
 request whose checks passed.
 

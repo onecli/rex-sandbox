@@ -62,10 +62,15 @@ PROVIDER=${REX_SANDBOX_PROVIDER:-boat}
 # this computer at a glance: the provider's own (PROVIDER_ICON), or REX_SANDBOX_ICON. Set and empty: none.
 # Only the Rex session carries it. The sandbox, its host and every rex-sandbox command keep the plain name.
 ICON=${REX_SANDBOX_ICON-${PROVIDER_ICON:-}}
+# It becomes part of a Rex session's label, which takes no control character.
+case $ICON in *[[:cntrl:]]*) echo "rex-sandbox: ICON has a control character in it" >&2; exit 2 ;; esac
 rex_label() { printf '%s' "${ICON:+$ICON }$1"; }
-# For jq: a session's label without such a mark (any run of characters that are not plain ASCII, then
-# spaces), so a session is found by its sandbox's name whichever mark it was made with, or none.
-JQ_PLAIN='def plain: sub("^[^ -~]+ +"; "");'
+# For jq: a session's label without such a mark, so a session is found by its sandbox's name. The mark set
+# now is taken off as it is, whatever its characters. Otherwise any run of characters that are not plain
+# ASCII, then spaces, is taken off: the provider's mark, or one a session was made with before ICON changed.
+JQ_PLAIN="def plain: $(printf '%s' "$ICON" | jq -Rs . 2>/dev/null || echo '""') as \$i
+  | if \$i != \"\" and startswith(\$i + \" \") then .[(\$i | length) + 1:] | sub(\"^ +\"; \"\")
+    else sub(\"^[^ -~]+ +\"; \"\") end;"
 
 JSON=""
 say() { echo "rex-sandbox: $*" >&2; }
@@ -1015,7 +1020,7 @@ cmd_tabs() {
   done
   [ "$(host_tabs_probe)" = yes ] || { say "this Rex has no tabs on other hosts (Rex 1.1 or later has them)"; return 0; }
   # The settings given to this command as variables go to the terminals it opens on this computer.
-  exec "$REX" --autostart=false "do" --all --timeout 15s "$ROOT/bin/rex-sandbox-tabs.lua" "state=$STATE" "self=$SELF" \
+  exec "$REX" --autostart=false "do" --all --timeout 15s "$ROOT/bin/rex-sandbox-tabs.lua" "state=$STATE" "self=$SELF" "icon=$ICON" \
     "env=$(jq -cn '$ENV | with_entries(select(.key | test("^REX_SANDBOX_[A-Z_]+$")) | select(.key | startswith("REX_SANDBOX_TAB_") | not))')"
 }
 

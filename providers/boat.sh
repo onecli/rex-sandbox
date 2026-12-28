@@ -31,6 +31,7 @@
 # `boat stop`. For that a sandbox needs Boat's own sign-in, which Boat limits to that one sandbox: it cannot
 # see or touch your other sandboxes, your environments or your keys.
 
+# shellcheck disable=SC2034 # bin/rex-sandbox reads it
 PROVIDER_ICON='⛵'
 
 export BOAT_NO_UPDATE=1
