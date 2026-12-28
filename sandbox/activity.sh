@@ -16,9 +16,9 @@ VISIT_AFTER=${VISIT_AFTER:-600}
 STEADY_AFTER=${STEADY_AFTER:-1800}
 
 quiet_command() {
-  local block since dir kind what name now
+  local since kind what name now
   now=$(cat "${BOOT_ID:-/proc/sys/kernel/random/boot_id}" 2>/dev/null)
-  while IFS=$'\037' read -r block since dir kind what _; do
+  while IFS=$'\037' read -r _ since _ kind what _; do
     [ "$kind" = run ] && [ "$since" = "$now" ] || continue
     name=${what%% *}
     # Agents that remember.sh does not open again. In front and silent, they wait for you too.
