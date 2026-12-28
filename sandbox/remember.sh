@@ -99,6 +99,7 @@ drop() { # [command...]
 log_of() { echo "$C/keep-$(printf '%s' "$1" | cksum | cut -d' ' -f1).log"; }
 kept() {
   local line
+  [ -f "$KEEP" ] || return 0
   while IFS= read -r line; do printf '%s\t%s\t%s\n' "${line%%"$SEP"*}" "${line#*"$SEP"}" "$(log_of "$line")"; done 2>/dev/null <"$KEEP"
 }
 
@@ -107,6 +108,7 @@ kept() {
 # because what the watcher starts ends with the watcher.
 start_kept() { # start-of-the-machine
   local line log why
+  [ -f "$KEEP" ] || return 0
   while IFS= read -r line; do
     [ -n "$line" ] && ! grep -qxF -- "$1$SEP$line" "$KEEP.done" 2>/dev/null || continue
     log=$(log_of "$line")

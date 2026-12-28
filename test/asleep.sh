@@ -283,6 +283,23 @@ asleep 1 '1 0' '\n\n'
 [ "$(calls)" = "wake api-fix,wake api-fix," ] && grep -q 'Boat said no' "$tmp/out" || fail "a wake that fails" "$(cat "$tmp/out")"
 echo "ok (a wake that fails is said, and Enter tries again)"
 
+# Under the name of the program that was open: perl holds the terminal under that name while the note runs.
+printf '#!/bin/sh\nps -o args= -p "$PPID" >"%s/seen"\necho "$*" >>"%s/seen"\nexit 4\n' "$tmp" "$tmp" >"$tmp/self"
+chmod +x "$tmp/self"
+rc=0
+HERE="$here" T="$tmp" REX_SANDBOX_HOME="$tmp/state" bash -c '. "$HERE/bin/rex-sandbox"; SELF=$T/self; cmd_asleep api-fix claude' >/dev/null 2>&1 </dev/null || rc=$?
+[ "$rc" = 4 ] && grep -q '^claude ' "$tmp/seen" && grep -qx 'asleep api-fix' "$tmp/seen" || fail "the program's name" "$rc $(cat "$tmp/seen")"
+echo "ok (the note runs under the program's name, and ends as it does)"
+
+# ---- what keeps the sandbox awake
+
+cg=$tmp/cg/user.slice/user-$(id -u).slice/user@$(id -u).service/app.slice
+mkdir -p "$cg/rex.service" "$cg/rex-sandbox-keep-12.service" "$cg/other.service"
+for u in "rex 100" "rex-sandbox-keep-12 20" "other 7000"; do printf 'usage_usec %s\nuser_usec 1\n' "${u#* }" >"$cg/${u% *}.service/cpu.stat"; done
+used=$(CGROUPS="$tmp/cg" bash -c "$(grep -E '^(CG=|cpu_usec\(\))' "$here/sandbox/rex-sandbox-watch"); cpu_usec")
+[ "$used" = 120 ] || fail "activity" "$used"
+echo "ok (what was started again counts as activity, other services do not)"
+
 # ---- the steps of a wake
 
 steps() { # <what sessions/api-fix.waking holds, "" for no file>: what the note shows in half a second
@@ -408,7 +425,7 @@ remember save
 [ "$(remember kept | cut -f1,2)" = "$(printf '%s\techo one >started' "$(cd "$home/a b" && pwd)")" ] || fail "drop" "$(remember kept)"
 printf '#!/bin/sh\nprintf "%%s|" "$@" >args\n' >"$home/c/say"
 chmod +x "$home/c/say"
-(cd "$home/c" && bash "$here/sandbox/remember.sh" kept >/dev/null; env HOME="$home" PATH="$tmp/bin:$PATH" BOOT_ID="$tmp/boot" bash "$here/sandbox/remember.sh" keep ./say 'hello world' '$x;' >/dev/null)
+(cd "$home/c" && env HOME="$home" PATH="$tmp/bin:$PATH" BOOT_ID="$tmp/boot" bash "$here/sandbox/remember.sh" keep ./say 'hello world' '$x;' >/dev/null)
 echo third >"$tmp/boot"
 mv "$tmp/bin/systemd-run" "$tmp/systemd-run"
 printf '#!/bin/sh\necho no bus >&2; exit 1\n' >"$tmp/bin/systemd-run"
