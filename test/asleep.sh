@@ -57,6 +57,7 @@ local fake = {
   call = function(method, a)
     if method == "hosts.list" then return { hosts = { { id = "h1", label = "api-fix", endpoints = { "ssh://api-fix.rex-sandbox/x" } } } } end
     if method == "session.list" then return { sessions = { { session_id = "s1", label = label } } } end
+    if method == "session.set_label" then label = a.label return {} end
     if method == "session.list_blocks" and unread then return nil, "no answer" end
     if method == "session.list_blocks" then return { blocks = blocks } end
     if method == "session.new_split" then
@@ -129,7 +130,11 @@ tabs "asleep: a note takes the terminal's place, and gives it back" '
   is("opened", table.concat(opened, ","), "Asleep api-fix in w1:rex-sandbox asleep api-fix")
   is("in the tab", panes("w1"), "a1")
   is("the focus", focus.w1, "a1")
+  is("the session", label, "⛵ api-fix 💤")
+  every()
+  is("the session, once", label, "⛵ api-fix 💤")
   back()
+  is("the session", label, "⛵ api-fix")
   is("in the tab", panes("w1"), "t1")
   is("the focus", focus.w1, "t1")
   lost()
@@ -297,15 +302,22 @@ asleep 1 '1 0' '\n\n'
 echo "ok (a wake that fails is said, and Enter tries again)"
 
 # The note closes while the wake is under way, as when its terminal is back first: the wake goes on.
-rm -f "$tmp/calls"
 printf '\n' >"$tmp/enter"
-SLOW=1 HERE="$here" LEFT=1 ENDS="0 0" T=$tmp REX_SANDBOX_HOME="$tmp/state" perl -e '
+# With a terminal of the sandbox left (1), as nearly always, and with none (0).
+for left in 1 0; do
+rm -f "$tmp/calls"
+SLOW=1 HERE="$here" LEFT=$left ENDS="0 0" T=$tmp REX_SANDBOX_HOME="$tmp/state" perl -e '
   use POSIX; my $p = fork; if (!$p) { POSIX::setsid(); exec @ARGV }
   for (1 .. 150) { last if -s "$ENV{T}/calls"; select(undef, undef, undef, 0.1) }
   kill "HUP", -$p; kill "KILL", -$p; waitpid $p, 0' bash -c '
-  . "$HERE/bin/rex-sandbox"; REX=true SELF=$T/fake-self; cmd_asleep api-fix <"$T/enter"' >/dev/null 2>&1 || true
+  . "$HERE/bin/rex-sandbox"; fake_rex() { case "$*" in *hosts.list*) echo "{\"hosts\":[{\"id\":\"h1\",\"label\":\"api-fix\"}]}" ;;
+    *"block ls"*) [ "$LEFT" = 1 ] && echo "{\"blocks\":[{\"host\":\"h1\"}]}" || echo "{\"blocks\":[{}]}" ;; esac; }
+  REX=fake_rex SELF=$T/fake-self; cmd_asleep api-fix <"$T/enter"' >/dev/null 2>&1 || true
 for _ in 1 2 3 4 5 6 7 8 9 10; do case "$(calls)" in *done,) break ;; esac; sleep 1; done
-case "$(calls)" in *done,) ;; *) fail "the note closes first" "$(calls)" ;; esac
+want="wake api-fix,done,"
+[ "$left" = 1 ] || want="wake api-fix --into-tab,done,"
+[ "$(calls)" = "$want" ] || fail "the note closes first" "$(calls)"
+done
 echo "ok (the note closes first: the wake goes on)"
 
 # Under the name of the program that was open: perl holds the terminal under that name while the note runs.
@@ -337,7 +349,10 @@ steps ''
 grep -q '^ended 1$' "$tmp/out" || fail "no wake" "$(cat "$tmp/out")"
 steps '1000 boat\n3500 vault\n'
 grep -q 'Boat starts the sandbox .*2.5 s' "$tmp/out" && grep -q 'The vault connects' "$tmp/out" && ! grep -q 'ended' "$tmp/out" || fail "steps" "$(cat "$tmp/out")"
-steps '-90000 boat\n'
+! grep -q 'long sleep' "$tmp/out" || fail "the hint" "it shows at once"
+steps '-60000 boat\n'
+grep -q 'Boat starts the sandbox .*69.0 s (after a long sleep' "$tmp/out" && ! grep -q 'ended' "$tmp/out" || fail "a slow start" "$(cat "$tmp/out")"
+steps '-240000 boat\n'
 grep -q '^ended 1$' "$tmp/out" || fail "an old wake" "$(cat "$tmp/out")"
 echo "ok (the steps of a wake show while it is under way, with how long each took)"
 

@@ -56,6 +56,8 @@ plain "found: made before the mark was turned off" "$tmp/a" '' '⛵ api-fix' api
 plain "found: a mark of plain letters" "$tmp/a" '[boat]' '[boat] api-fix' api-fix
 plain "found: made before the mark was changed" "$tmp/a" '[boat]' '⛵ api-fix' api-fix
 plain "found: a mark with a space in it" "$tmp/a" 'on boat' 'on boat api-fix' api-fix
+plain "found: asleep" "$tmp/a" unset '⛵ api-fix 💤' api-fix
+plain "found: asleep, no mark" "$tmp/a" '' 'api-fix 💤' api-fix
 plain "left alone: plain letters that are not the mark" "$tmp/a" unset '[boat] api-fix' '[boat] api-fix'
 plain "left alone: a session you renamed" "$tmp/a" unset 'old api-fix' 'old api-fix'
 
@@ -65,7 +67,7 @@ cat >"$tmp/plain.lua" <<EOF
 local f = assert(io.open("$here/bin/rex-sandbox-tabs.lua"))
 local src = f:read("*a")
 f:close()
-local fn = assert(src:match("(local function plain%(label%).-\nend)\n"), "no plain() in the tabs helper")
+local fn = assert(src:match("(local ASLEEP = .-local function plain%(label%).-\nend)\n"), "no plain() in the tabs helper")
 local function with(icon) return assert((loadstring or load)("local ICON = ...\n" .. fn .. "\nreturn plain"))(icon) end
 local function is(icon, label, want)
   local got = with(icon)(label)
@@ -80,6 +82,8 @@ is("on boat", "on boat api-fix", "api-fix")
 is("⛵", "[boat] api-fix", "[boat] api-fix")
 is("⛵", "old api-fix", "old api-fix")
 is("⛵", nil, "")
+is("⛵", "⛵ api-fix 💤", "api-fix")
+is("", "api-fix 💤", "api-fix")
 EOF
 out=$("$rex" config check "$tmp/plain.lua" 2>&1) || { echo "$out"; fail "tabs helper" "it reads a session's label wrongly"; }
 echo "ok (tabs helper): it reads a session's label the same way"

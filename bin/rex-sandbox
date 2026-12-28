@@ -73,7 +73,8 @@ rex_label() { printf '%s' "${ICON:+$ICON }$1"; }
 # For jq: a session's label without such a mark, so a session is found by its sandbox's name. The mark set
 # now is taken off as it is, whatever its characters. Otherwise any run of characters that are not plain
 # ASCII, then spaces, is taken off: the provider's mark, or one a session was made with before ICON changed.
-JQ_PLAIN="def plain: $(printf '%s' "$ICON" | jq -Rs . 2>/dev/null || echo '""') as \$i
+# A sleeping one has a mark after its name too, which the tabs helper puts there and takes off.
+JQ_PLAIN="def plain: sub(\" 💤\$\"; \"\") | $(printf '%s' "$ICON" | jq -Rs . 2>/dev/null || echo '""') as \$i
   | if \$i != \"\" and startswith(\$i + \" \") then .[(\$i | length) + 1:] | sub(\"^ +\"; \"\")
     else sub(\"^[^ -~]+ +\"; \"\") end;"
 
@@ -903,8 +904,8 @@ wake_step() { # boat|vault|rex|end
   esac
 }
 
-# Bring the two scripts that stay in a sandbox up to date: the watcher, and remember.sh, which notes what is open
-# in the terminals and opens it again. Run after new and after every wake, beside what you wait for, so an older
+# Bring the scripts that stay in a sandbox up to date: the watcher, activity.sh, which knows more reasons to stay
+# awake, and remember.sh, which notes what is open in the terminals and opens it again. Run after new and after every wake, beside what you wait for, so an older
 # sandbox gets them too. They are not in the first command, which has to stay small (pack_files).
 cmd_refresh() { # name
   local dir pack
@@ -912,8 +913,8 @@ cmd_refresh() { # name
   dir=$(mktemp -d "${TMPDIR:-/tmp}/rex-sandbox.XXXXXX")
   # shellcheck disable=SC2064
   trap "rm -rf '$dir'" EXIT
-  lean "$ROOT/sandbox/remember.sh" >"$dir/remember.sh" && lean "$ROOT/sandbox/rex-sandbox-watch" >"$dir/rex-sandbox-watch" || return 1
-  pack=$(cd "$dir" && COPYFILE_DISABLE=1 tar --format ustar -cf - remember.sh rex-sandbox-watch | gzip -9 | base64 | tr -d '\n')
+  lean "$ROOT/sandbox/remember.sh" >"$dir/remember.sh" && lean "$ROOT/sandbox/activity.sh" >"$dir/activity.sh" && lean "$ROOT/sandbox/rex-sandbox-watch" >"$dir/rex-sandbox-watch" || return 1
+  pack=$(cd "$dir" && COPYFILE_DISABLE=1 tar --format ustar -cf - remember.sh activity.sh rex-sandbox-watch | gzip -9 | base64 | tr -d '\n')
   # shellcheck disable=SC2016 # it is the sandbox that expands it
   provider_run "$(field "$1" id)" 60 'C=$HOME/.config/rex-sandbox; d=$(mktemp -d); W=/usr/local/bin/rex-sandbox-watch
 base64 -d | tar -xzf - -C $d || exit 1
@@ -921,7 +922,9 @@ cmp -s $d/remember.sh $C/remember.sh || mv $d/remember.sh $C/remember.sh
 bash $C/remember.sh hook
 # The setup of a new sandbox may still be putting the watcher there.
 for i in $(seq 100); do [ ! -f $C/setup-ok ] || break; sleep 0.2; done
-cmp -s $d/rex-sandbox-watch $W || { sudo -n install -m 755 $d/rex-sandbox-watch $W && sudo -n systemctl restart rex-sandbox-watch; }
+new=""
+cmp -s $d/activity.sh $C/activity.sh || { mv $d/activity.sh $C/activity.sh; new=1; }
+[ -z "$new" ] && cmp -s $d/rex-sandbox-watch $W || { sudo -n install -m 755 $d/rex-sandbox-watch $W && sudo -n systemctl restart rex-sandbox-watch; }
 bash $C/remember.sh save
 rm -rf $d' "$pack"
 }
@@ -1165,7 +1168,7 @@ asleep_note() { # name why
 }
 
 # The steps of the wake that is under way, as they happen (wake_step). Returns 1 at once when there is none, and
-# 0 when it failed or took over a minute and a half.
+# 0 when it failed or took over four minutes.
 wake_view() { # name
   local f=$STATE/sessions/$1.waking now at step i=0 first="" keys starts n k mark took label hint spin
   spin=('\0342\0240\0213' '\0342\0240\0231' '\0342\0240\0271' '\0342\0240\0270' '\0342\0240\0274' '\0342\0240\0264' '\0342\0240\0246' '\0342\0240\0247' '\0342\0240\0207' '\0342\0240\0217')
@@ -1173,7 +1176,7 @@ wake_view() { # name
     keys=() starts=()
     while read -r at step; do keys+=("$step") starts+=("$at"); done 2>/dev/null <"$f"
     n=${#keys[@]}
-    [ "$n" -gt 0 ] && [ $((now - starts[0])) -lt 90000 ] || { [ -n "$first" ]; return; }
+    [ "$n" -gt 0 ] && [ $((now - starts[0])) -lt 240000 ] || { [ -n "$first" ]; return; }
     [ -n "$first" ] || printf '\033]0;Waking %s\007\033[2J\033[3J\033[?25l' "$1"
     first=1
     printf '\033[H\n\n   \033[1mWaking %s\033[0m  \033[2m%d s\033[0m\033[K\n\n' "$1" $(((now - starts[0]) / 1000))
@@ -1190,6 +1193,8 @@ wake_view() { # name
       elif [ $((k + 1)) = "$n" ]; then
         mark=${spin[i % 10]}
         took=$((now - starts[k]))
+        # Seen after almost three hours asleep: 65 seconds, on a machine that Boat had to start first.
+        [ "$k" != 0 ] || [ "$took" -lt 15000 ] || hint=" (after a long sleep this can take over a minute)"
         printf '   \033[36m%b\033[0m %-32s \033[2m%d.%d s%s\033[0m\033[K\n' "$mark" "$label" $((took / 1000)) $((took % 1000 / 100)) "$hint"
       else
         printf '   \033[2m\302\267 %s\033[0m\033[K\n' "$label"

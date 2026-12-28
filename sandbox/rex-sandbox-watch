@@ -3,7 +3,8 @@
 # It decides when the sandbox is idle and stops it. It never needs your computer.
 #
 #   busy    a terminal had input or output recently, or the Rex session used real CPU
-#   idle    neither for IDLE_AFTER seconds                         -> stop this sandbox
+#   held    a silent command in a terminal, or somebody uses a demo's link, for a while (sandbox/activity.sh)
+#   idle    none of these for IDLE_AFTER seconds                   -> stop this sandbox
 #   closed  no Rex session with a tab for CLOSE_AFTER seconds      -> end the OneCLI session, then stop
 #           (a tab of a session on your computer's Rex server counts: Rex 1.1 runs it here as a block)
 #
@@ -107,6 +108,11 @@ while sleep "$EVERY"; do
   [ "$pct" -ge "$CPU_PCT" ] && why="${why:+$why+}cpu${pct}"
   [ -e "$S/keep-awake" ] && [ "$(cat "$S/keep-awake")" -gt "$now" ] && why="${why:+$why+}keep-awake"
 
+  # Reasons that no terminal shows (sandbox/activity.sh). It arrives a moment after the sandbox is made.
+  HOLD=""
+  [ "$(type -t hold)" = function ] || [ ! -f "$C/activity.sh" ] || . "$C/activity.sh"
+  [ "$(type -t hold)" != function ] || hold "$now" "$last_busy"
+
   n=$(sessions)
   if [ "$n" = 0 ]; then
     [ "$no_session_since" = 0 ] && no_session_since=$now
@@ -124,8 +130,9 @@ while sleep "$EVERY"; do
     no_session_since=0
   fi
 
-  if [ -n "$why" ]; then
-    last_busy=$now
+  if [ -n "$why$HOLD" ]; then
+    [ -z "$why" ] || last_busy=$now
+    why=${why:-$HOLD}
     if [ $((now - last_extend)) -ge "$EXTEND_EVERY" ]; then
       if self_extend; then
         last_extend=$now
