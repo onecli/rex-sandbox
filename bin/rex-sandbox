@@ -1168,7 +1168,7 @@ asleep_note() { # name why
 }
 
 # The steps of the wake that is under way, as they happen (wake_step). Returns 1 at once when there is none, and
-# 0 when it failed or took over a minute and a half.
+# 0 when it failed or took over four minutes.
 wake_view() { # name
   local f=$STATE/sessions/$1.waking now at step i=0 first="" keys starts n k mark took label hint spin
   spin=('\0342\0240\0213' '\0342\0240\0231' '\0342\0240\0271' '\0342\0240\0270' '\0342\0240\0274' '\0342\0240\0264' '\0342\0240\0246' '\0342\0240\0247' '\0342\0240\0207' '\0342\0240\0217')
@@ -1176,7 +1176,7 @@ wake_view() { # name
     keys=() starts=()
     while read -r at step; do keys+=("$step") starts+=("$at"); done 2>/dev/null <"$f"
     n=${#keys[@]}
-    [ "$n" -gt 0 ] && [ $((now - starts[0])) -lt 90000 ] || { [ -n "$first" ]; return; }
+    [ "$n" -gt 0 ] && [ $((now - starts[0])) -lt 240000 ] || { [ -n "$first" ]; return; }
     [ -n "$first" ] || printf '\033]0;Waking %s\007\033[2J\033[3J\033[?25l' "$1"
     first=1
     printf '\033[H\n\n   \033[1mWaking %s\033[0m  \033[2m%d s\033[0m\033[K\n\n' "$1" $(((now - starts[0]) / 1000))
@@ -1193,6 +1193,8 @@ wake_view() { # name
       elif [ $((k + 1)) = "$n" ]; then
         mark=${spin[i % 10]}
         took=$((now - starts[k]))
+        # Seen after almost three hours asleep: 65 seconds, on a machine that Boat had to start first.
+        [ "$k" != 0 ] || [ "$took" -lt 15000 ] || hint=" (after a long sleep this can take over a minute)"
         printf '   \033[36m%b\033[0m %-32s \033[2m%d.%d s%s\033[0m\033[K\n' "$mark" "$label" $((took / 1000)) $((took % 1000 / 100)) "$hint"
       else
         printf '   \033[2m\302\267 %s\033[0m\033[K\n' "$label"

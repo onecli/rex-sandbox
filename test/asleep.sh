@@ -349,7 +349,10 @@ steps ''
 grep -q '^ended 1$' "$tmp/out" || fail "no wake" "$(cat "$tmp/out")"
 steps '1000 boat\n3500 vault\n'
 grep -q 'Boat starts the sandbox .*2.5 s' "$tmp/out" && grep -q 'The vault connects' "$tmp/out" && ! grep -q 'ended' "$tmp/out" || fail "steps" "$(cat "$tmp/out")"
-steps '-90000 boat\n'
+! grep -q 'long sleep' "$tmp/out" || fail "the hint" "it shows at once"
+steps '-60000 boat\n'
+grep -q 'Boat starts the sandbox .*69.0 s (after a long sleep' "$tmp/out" && ! grep -q 'ended' "$tmp/out" || fail "a slow start" "$(cat "$tmp/out")"
+steps '-240000 boat\n'
 grep -q '^ended 1$' "$tmp/out" || fail "an old wake" "$(cat "$tmp/out")"
 echo "ok (the steps of a wake show while it is under way, with how long each took)"
 
