@@ -889,7 +889,7 @@ cmd_list() {
 }
 
 cmd_wake() {
-  local name="" t0 id sid state host port was i tmp why renewed=false wpid="" ipid visited="" after=0 tabs tpid hid address note rsid="" here=""
+  local name="" t0 id sid state host port was i tmp why renewed=false wpid="" ipid visited="" after=0 tabs tpid hid address rsid="" here=""
   for a in "$@"; do case "$a" in --json) JSON=1 ;; --into-tab) here=1 ;; *) name=$a ;; esac; done
   [ -n "$name" ] || die "usage: rex-sandbox wake <name>"
   have_session "$name"
@@ -989,16 +989,10 @@ EOF
     elif [ -n "$here" ] && [ -n "${REX_BLOCK:-}" ]; then
       rex_tab_here "$hid" || die "$name is awake, but its terminal did not open here"
     else
-      # The project's tab that "new" could not open. What it runs is in the sandbox already (project.json). The
-      # note is taken by moving it, which only one of two wakes at a time can do, so the task starts once.
-      note=$STATE/sessions/$name.project
-      mv "$note" "$note.$$" 2>/dev/null && PROJECT=waiting
-      if rsid=$(rex_open_tab "$name" "$hid"); then
-        rm -f "$note.$$"
-      else
-        rsid=""
-        [ -z "$PROJECT" ] || mv "$note.$$" "$note"
-      fi
+      # The project's tab that "new" could not open. What it runs is in the sandbox already (project.json), and
+      # starts once however many tabs run it (sandbox/project.sh), so the note stays until a tab is open.
+      [ -f "$STATE/sessions/$name.project" ] && PROJECT=waiting
+      if rsid=$(rex_open_tab "$name" "$hid"); then rm -f "$STATE/sessions/$name.project"; else rsid=""; fi
     fi
     "$SELF" tabs --start
   fi

@@ -7,10 +7,13 @@
 #
 # project.json beside it says what to do. Its values are data: none of them is ever run as code.
 C=$HOME/.config/rex-sandbox
-get() { jq -r --arg k "$1" '.[$k] // empty | tostring' "$C/project.json"; }
+shell() { exec bash -l; }
+# It starts once. Two tabs can run this, when two wakes at a time open the tab that "new" could not. The file is
+# taken by moving it, which only the first of them can do. The other one is a plain shell.
+mv "$C/project.json" "$C/project.started.json" 2>/dev/null || shell
+get() { jq -r --arg k "$1" '.[$k] // empty | tostring' "$C/project.started.json"; }
 repo=$(get repo) branch=$(get branch) agent=$(get agent) task=$(get task) trusted=$(get trusted)
 
-shell() { exec bash -l; }
 stop() {
   printf '\n  \342\234\227 %s\n' "$1"
   [ -z "$task" ] || printf '\n  The task was not started:\n  %s\n' "$task"

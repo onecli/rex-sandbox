@@ -144,6 +144,12 @@ is "then a shell in the project" "$(cat "$home/shell")" "$home/web"
 [ ! -e "$tmp/ran" ] || fail "task" "a command inside the task was run"
 echo "ok (nothing in a task is run)"
 
+# A second tab that runs the same project is a plain shell.
+rm "$home/agent" "$home/shell"
+env HOME="$home" PATH="$tmp/bin:$PATH" "$real_bash" "$here/sandbox/project.sh" >"$home/out" 2>&1 </dev/null
+[ ! -e "$home/agent" ] && [ -e "$home/shell" ] || fail "a second tab" "the task was started twice"
+echo "ok (a second tab does not start the task again)"
+
 inside stranger "$(json acme/web claude '' false)"
 [ ! -e "$home/.claude.json" ] || fail "trust" "a repository that is not in REPOS was trusted"
 is "no task: no arguments" "$(sed -n '4,$p' "$home/agent")" ''
