@@ -468,10 +468,33 @@ sub flush {
   }
 }
 
+# ----------------------------------------------------------------------------------------------- keys
+# An arrow or a function key sends several characters, the first of them ESC: the down arrow is ESC [ B, F2
+# is ESC O Q, and Alt puts one more ESC in front. They can come in more than one read (a slow line), so where
+# such a key stands is kept from one read to the next: its B is not the B that opens billing, and its Q is
+# not the Q that closes the session. A key that is not finished within a second is over. The plain steps
+# read keys the same way (skip_key in bin/rex-sandbox).
+my ($in_key, $key_t) = (0, 0);
+sub keys_in { # what one read brought, when -> the keys in it that stand alone, in lower case, Enter as "\r"
+  my ($read, $now) = @_;
+  $in_key = 0 if $now - $key_t > 1;
+  my @keys;
+  for my $c (split //, $read) {
+    if ($c eq "\e") { $in_key = 1 }
+    elsif ($in_key == 1) { $in_key = $c =~ /[\[O]/ ? 2 : 0 }    # ESC [ and ESC O go on. ESC x is Alt-x, and over
+    elsif ($in_key == 2) { $in_key = 0 if $c !~ /[0-9;]/ }      # numbers, then the one character that ends it
+    else { push @keys, $c =~ /[\r\n]/ ? "\r" : lc $c }
+  }
+  $key_t = $now if $in_key;
+  return @keys;
+}
+
 # ----------------------------------------------------------------------------------------------- the loop
 syswrite(STDOUT, "\e]0;Starting $NAME\a\e[?25l\e[?7l");
 my $t0 = time;
 my $last = $t0;
+# How long it waits for a key once the command is over: ten minutes. The tests ask for seconds.
+my $WAIT = ($ENV{REX_SANDBOX_TAB_WAIT} // '') =~ /^[1-9][0-9]*$/ ? $ENV{REX_SANDBOX_TAB_WAIT} : 600;
 my $waited;
 while (1) {
   my $now = time;
@@ -497,7 +520,7 @@ while (1) {
   if ($quit) { restore(); exit 1 }
   if (defined $result && $result eq 'tab' && $t - $end_t > 1.2) { restore(); exit 0 }
   $waited = $t if defined $result && $result ne 'tab' && !defined $waited;
-  exit 1 if defined $waited && $t - $waited > 600;
+  exit 1 if defined $waited && $t - $waited > $WAIT;
   # Wait for the next frame, or for a key, once it is over.
   my $timeout = 0.05 - (time - $now);
   $timeout = 0.005 if $timeout < 0.005;
@@ -507,11 +530,18 @@ while (1) {
     if (select(my $rout = $rin, undef, undef, $timeout) > 0) {
       my $n = sysread(STDIN, my $k, 64);
       if (!$n) { $keys_eof = 1 if defined $n }
-      elsif (defined $waited) {
-        my $failed = $result ne 'ready';
-        if ($k =~ /[\r\n]/) { restore(); exit($failed ? 3 : 1) }
-        if ($k =~ /^q/i) { restore(); exit 1 }
-        if ($failed && $k =~ /^b/i && (my $url = billing_url())) { open_url($url) }
+      else {
+        # Read while the command still runs too: a key may begin before its end and finish after it.
+        my @keys = keys_in($k, time);
+        if (defined $waited) {
+          $waited = $t;    # the wait is for no key at all: any key starts it again
+          my $failed = $result ne 'ready';
+          for my $key (@keys) {
+            if ($key eq "\r") { restore(); exit($failed ? 3 : 1) }
+            if ($key eq 'q') { restore(); exit 1 }
+            if ($key eq 'b' && $failed && (my $url = billing_url())) { open_url($url) }
+          }
+        }
       }
     }
   } else {

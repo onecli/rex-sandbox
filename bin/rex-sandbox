@@ -525,21 +525,28 @@ tab_view() { # name [options of new...]
 # Boat's billing page, when the reason for a failure names it.
 billing_url() { printf '%s' "$1" | grep -oE 'https://boat\.dev/[A-Za-z0-9/?=&%._-]*billing[A-Za-z0-9/?=&%._-]*' | head -1; }
 
-# The rest of a key that sends several characters, read after its first one, ESC: the down arrow is ESC [ B
-# and F2 is ESC O Q. Taken one by one, that B would open billing and that Q would close the session.
+# The rest of a key that sends several characters, read after its first one, ESC: the down arrow is ESC [ B,
+# F2 is ESC O Q, and Alt puts one more ESC in front. Taken one by one, that B would open billing and that Q
+# would close the session. Each character has a second to come (a slow line), then the key is over. The door
+# reads keys the same way (keys_in in bin/rex-sandbox-door).
 skip_key() {
-  local c
-  IFS= read -r -s -n 1 -t 1 c || return 0
-  case "$c" in "[" | O) ;; *) return 0 ;; esac
+  local c at=1
   while IFS= read -r -s -n 1 -t 1 c; do
-    case "$c" in [0-9] | ";") ;; *) return 0 ;; esac
+    case "$at$c" in
+      ?$'\033') at=1 ;;         # one more ESC: the key begins again
+      "1[" | 1O) at=2 ;;        # ESC [ and ESC O go on. ESC x is Alt-x, and over
+      2[0-9] | "2;") ;;         # numbers, then the one character that ends it
+      *) return 0 ;;
+    esac
   done
   return 0
 }
 
 # One try, in this tab. 0: try again. 1: close the session. When the sandbox's tab is open it does not return.
 tab_try() { # name [options of new...]
-  local name=$1 dir log st wpid tpid r rc why url key esc opener=xdg-open
+  local name=$1 dir log st wpid tpid r rc why url key opener=xdg-open secs=600
+  # How long the tab waits for a key once the work is over: ten minutes. The tests ask for seconds.
+  case "${REX_SANDBOX_TAB_WAIT:-}" in "" | 0* | *[!0-9]*) ;; *) secs=$REX_SANDBOX_TAB_WAIT ;; esac
   shift
   dir=$(mktemp -d "${TMPDIR:-/tmp}/rex-sandbox-tab.XXXXXX")
   log=$dir/log st=$dir/status
@@ -582,22 +589,21 @@ tab_try() { # name [options of new...]
   else
     printf '\033]0;Failed: %s\007\n%s was not made.\n' "$name" "$name"
     url=$(billing_url "$why")
-    esc=$(printf '\033')
     [ "$(uname -s)" = Darwin ] && opener=open
     command -v "$opener" >/dev/null 2>&1 || url=""
     printf 'Enter: try again%s | Q: close' "${url:+ | B: open Boat billing}"
-    while IFS= read -r -s -n 1 -t 600 key; do
+    while IFS= read -r -s -n 1 -t "$secs" key; do
       case "$key" in
         "") printf '\n'; return 0 ;;
         [qQ]) return 1 ;;
         [bB]) [ -z "$url" ] || detached "$opener" "$url" >/dev/null 2>&1 </dev/null & ;;
-        "$esc") skip_key ;;
+        $'\033') skip_key ;;
       esac
     done
     return 1
   fi
   printf 'Press Enter to close this session.'
-  read -r -t 600 _
+  read -r -t "$secs" _
   return 1
 }
 

@@ -2,7 +2,9 @@
 # What New Session's tab does when a sandbox is not made, with pretend boat, onecli, rex, curl and browser
 # commands in a pretend home folder. Checks that rex-sandbox's Boat environment is made again when Boat does
 # not know it (once, and never one you named), and that a failed tab says so and tries again, opens billing or
-# closes, with the door and with plain steps. Python gives the tab its terminal.
+# closes, with the door and with plain steps: for its own keys only, never for a part of an arrow or a
+# function key, and by itself a while after the last key. A try that works after one that failed leaves the
+# session open, with the sandbox's tab in it. Python gives the tab its terminal.
 # Makes no sandbox, reaches nothing outside and changes nothing in your own config.
 set -eu
 here=$(cd "$(dirname "$0")/.." && pwd)
@@ -11,9 +13,21 @@ trap 'rm -rf "$tmp"' EXIT
 bin=$tmp/home/.local/bin
 mkdir -p "$bin"
 
+# What the pretend sandbox answers to a command, as a real one does to its first: its SSH host key, the socket
+# of its Rex server and the public half of a one-time key. The keys are made here and go with this folder.
+ssh-keygen -q -t ed25519 -N "" -C pretend -f "$tmp/host"
+openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "$tmp/box.pem" 2>/dev/null
+{
+  cut -d' ' -f1,2 "$tmp/host.pub"
+  echo /run/user/1000/rex/server.sock
+  openssl pkey -in "$tmp/box.pem" -pubout
+} >"$tmp/answer"
+
+# The pretend boat makes no sandbox, for the reason the files of the case name. With "works" it makes one,
+# sb1: at once, or after one refusal when "once" is there too.
 cat >"$bin/boat" <<'EOS'
 #!/bin/bash
-echo "boat $*" >>"$FAKE/calls"
+if [ "$1" = exec ]; then echo "boat exec $2" >>"$FAKE/calls"; else echo "boat $*" >>"$FAKE/calls"; fi
 case "$1 $2" in
   "env list") if [ -f "$FAKE/env" ]; then echo '{"environments":[{"name":"rex-sandbox"}]}'; else echo '{"environments":[]}'; fi ;;
   "env new") [ ! -f "$FAKE/no-env-new" ] || { echo '{"error":"not allowed"}'; exit 1; }; touch "$FAKE/env"; echo '{}' ;;
@@ -21,19 +35,34 @@ case "$1 $2" in
     if [ -f "$FAKE/plan" ]; then
       echo '{"event":"error","error":"Start the $20/month Boat plan to create sandboxes. Billing: https://boat.dev/dashboard?tab=billing&x=1"}'
     elif [ ! -f "$FAKE/env" ]; then echo '{"event":"error","error":"No environment named \"rex-sandbox\". Run boat env list to see yours."}'
-    else echo '{"event":"error","error":"no machine is free"}'; fi
+    elif [ -f "$FAKE/works" ] && [ ! -f "$FAKE/once" ]; then
+      printf '%s\n' '{"event":"created","id":"sb1"}' '{"event":"ready","id":"sb1"}'
+      exit 0
+    else
+      rm -f "$FAKE/once"
+      echo '{"event":"error","error":"no machine is free"}'
+    fi
     exit 1 ;;
+  "exec sb1") jq -n --arg out "$(cat "${FAKE%/*}/answer")" '{stdout: $out, exitCode: 0}' ;;
+  "info sb1") echo '{"sandbox":{"state":"running","sshEndpoint":"203.0.113.7:2222"}}' ;;
   *) echo '{}' ;;
 esac
 EOS
 cat >"$bin/onecli" <<'EOS'
 #!/bin/bash
 echo "onecli $*" >>"$FAKE/calls"
-echo '{"id":"pretend"}'
+echo '{"id":"pretend","token":"pretend"}'
 EOS
+# The pretend rex is a Rex 1.1 server: it can hold a tab that runs on another host, and opens one when asked.
 cat >"$bin/rex" <<'EOS'
 #!/bin/bash
 echo "rex $*" >>"$FAKE/calls"
+case "$*" in
+  "window new --help") echo "--host <id>" ;;
+  "api describe session.new_block") echo '{"host":"string"}' ;;
+  "api call hosts.list") echo '{"hosts":[{"id":"host:1","label":"demo"}]}' ;;
+  "api call session.new_window "*) echo '{"window_id":"window:2"}' ;;
+esac
 EOS
 cat >"$bin/open" <<'EOS'
 #!/bin/bash
@@ -46,37 +75,80 @@ chmod +x "$bin"/*
 cat >"$tmp/tab.py" <<'EOS'
 # tab.py <keys> <command...>: runs the command in a terminal and types the keys, which are named and split by
 # commas. A key is typed when the screen offers "Q: close". After a key that leaves that screen as it is (b, an
-# arrow, F2) the next one follows at once. Ends with 1 when keys are left or the command is not over in 40 s.
+# arrow, F2) the next one follows at once. "wait:2" types nothing for 2 seconds. A key named in pieces is
+# typed piece by piece, a fifth of a second apart, the way a slow line brings it. The screen is read all the
+# while, so the command is never held up by what it draws. How long the command went on after the last key
+# goes to $FAKE/after, in seconds. Ends with 1 when keys are left or the command is not over in 40 s.
 import os, pty, select, sys, time, fcntl, struct, termios
-NAMES = {"enter": "\r", "ctrl-c": "\x03", "down": "\x1b[B", "f2": "\x1bOQ"}
-keys, seen, end = sys.argv[1].split(","), b"", time.time() + 40
+NAMES = {"enter": ["\r"], "ctrl-c": ["\x03"], "down": ["\x1b[B"], "f2": ["\x1bOQ"], "alt-down": ["\x1b\x1b[B"],
+         "down-in-two": ["\x1b[", "B"], "f2-in-two": ["\x1bO", "Q"]}
+keys, seen, end, last = [k for k in sys.argv[1].split(",") if k], b"", time.time() + 40, time.time()
 pid, fd = pty.fork()
 if pid == 0:
     os.execvp(sys.argv[2], sys.argv[2:])
 fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 120, 0, 0))
-while time.time() < end:
-    if select.select([fd], [], [], 0.2)[0]:
+
+
+def read_for(seconds):
+    """Reads the screen for that long. False when the command is over."""
+    global seen
+    until = time.time() + seconds
+    while time.time() < until:
+        if select.select([fd], [], [], max(until - time.time(), 0))[0]:
+            try:
+                data = os.read(fd, 65536)
+            except OSError:
+                data = b""
+            if not data:
+                return False
+            seen += data
+    return True
+
+
+def type_key(key):
+    """Types one key, piece by piece. False when the command is over."""
+    for n, piece in enumerate(NAMES.get(key, [key])):
+        if n and not read_for(0.2):
+            return False
         try:
-            data = os.read(fd, 65536)
+            os.write(fd, piece.encode())
         except OSError:
-            data = b""
-        if not data:
-            os.waitpid(pid, 0)
-            sys.exit(0 if not keys else 1)
-        seen += data
-    if keys and b"Q: close" in seen:
-        time.sleep(0.3)
+            return False
+    return True
+
+
+going = True
+while going and time.time() < end:
+    going = read_for(0.2)
+    if going and keys and b"Q: close" in seen:
         key = keys.pop(0)
-        os.write(fd, NAMES.get(key, key).encode())
+        if key.startswith("wait:"):
+            going = read_for(float(key[5:]))
+            continue
+        going = read_for(0.3) and type_key(key)
+        last = time.time()
         if key in ("enter", "q", "ctrl-c"):
             seen = b""
-os.kill(pid, 9)
-sys.exit(1)
+if going:
+    os.kill(pid, 9)
+    sys.exit(1)
+os.waitpid(pid, 0)
+with open(os.path.join(os.environ["FAKE"], "after"), "w") as f:
+    f.write("%d\n" % (time.time() - last))
+sys.exit(0 if not keys else 1)
 EOS
 
 fail() { echo "FAIL ($label): $1" >&2; cat "$FAKE/calls" >&2; exit 1; }
 count() { grep -c -- "$1" "$FAKE/calls" || true; }
 is() { [ "$(count "$1")" = "$2" ] || fail "expected $2 of '$1', got $(count "$1")"; }
+# The sandbox's tab is open in the session and in front, and nothing that was made is taken away again.
+kept() {
+  is '^rex kill ' 0
+  is '^boat delete ' 0
+  is 'session.new_window .*"host":"host:1"' 1
+  is 'session.focus_window .*"window_id":"window:2"' 1
+  [ -f "$FAKE/state/sessions/demo.json" ] || fail "the session was not written down"
+}
 
 # start <label> [files the pretend boat looks at...]
 start() {
@@ -107,10 +179,22 @@ for loader in door plain; do
   [ "$(cat "$FAKE/state/boat-environment")" != old ] || fail "the old note is still there"
   echo "ok ($label): the environment is made again, once"
 
-  # A plan error: B opens billing, Enter tries again with the same options, Q closes the session. The down
-  # arrow and F2 send a B and a Q after an ESC, and do neither.
+  # When Boat then makes the sandbox, the session goes on to its terminal with no key from you.
+  start "found-$loader" works
+  echo old >"$FAKE/state/boat-environment"
+  tab "$loader" ""
+  is '^boat env new rex-sandbox' 1
+  is '^boat new ' 2
+  is 'set_block_label.*"Failed: demo"' 0
+  is '^onecli sessions end ' 0
+  kept
+  echo "ok ($label): with the environment made again, the sandbox is made"
+
+  # A plan error: B opens billing, Enter tries again with the same options, Q closes the session. An arrow or a
+  # function key sends a B or a Q after an ESC and does neither: not with Alt held (one more ESC), and not
+  # when a slow line brings it in two pieces.
   start "plan-$loader" plan env
-  tab "$loader" down,f2,b,enter,q
+  tab "$loader" down,f2,alt-down,down-in-two,f2-in-two,b,enter,q
   is '^boat new .*--type small --name rex-sandbox-demo' 2
   is '^open https://boat.dev/dashboard?tab=billing&x=1$' 1
   is 'set_block_label.*"Failed: demo"' 2
@@ -118,6 +202,16 @@ for loader in door plain; do
   is '^rex kill session:1$' 1
   is '^onecli sessions end pretend' 2
   echo "ok ($label): billing, try again, close"
+
+  # A try that works after one that failed: the sandbox's tab opens in the same session, which stays.
+  start "again-$loader" env works once
+  tab "$loader" enter
+  is '^boat new ' 2
+  is 'set_block_label.*"Failed: demo"' 1
+  is 'set_block_label.*"Starting demo"' 1
+  is '^onecli sessions end pretend' 1
+  kept
+  echo "ok ($label): Enter tries again, and when that works the session stays"
 
   # Any other failure offers no billing page.
   start "other-$loader" env
@@ -132,6 +226,15 @@ for loader in door plain; do
   is '^boat new ' 1
   is '^rex kill session:1$' 1
   echo "ok ($label): Ctrl-C at the question closes the session"
+
+  # Left alone, the tab closes its session and tries nothing again. Any key starts the wait again, an arrow
+  # too. The wait is ten minutes, and 7 seconds here: the arrow comes 2 seconds in, the end 7 seconds after it.
+  start "alone-$loader" env
+  tab "$loader" wait:2,down REX_SANDBOX_TAB_WAIT=7
+  is '^boat new ' 1
+  is '^rex kill session:1$' 1
+  [ "$(cat "$FAKE/after")" -ge 6 ] || fail "the session closed $(cat "$FAKE/after") s after a key, not 7"
+  echo "ok ($label): left alone it closes, a full wait after the last key"
 done
 
 start named
