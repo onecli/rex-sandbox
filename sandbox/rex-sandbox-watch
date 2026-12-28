@@ -3,7 +3,8 @@
 # It decides when the sandbox is idle and stops it. It never needs your computer.
 #
 #   busy    a terminal had input or output recently, or the Rex session used real CPU
-#   idle    neither for IDLE_AFTER seconds                         -> stop this sandbox
+#   held    a silent command in a terminal, or somebody uses a demo's link, for a while (sandbox/activity.sh)
+#   idle    none of these for IDLE_AFTER seconds                   -> stop this sandbox
 #   closed  no Rex session with a tab for CLOSE_AFTER seconds      -> end the OneCLI session, then stop
 #           (a tab of a session on your computer's Rex server counts: Rex 1.1 runs it here as a block)
 #
@@ -32,8 +33,9 @@ self_extend() { boat extend "$ID" --ttl "$TTL" --json >/dev/null 2>&1; }
 
 # CPU used by the Rex server and every program in its terminals, in microseconds. Rex keeps each terminal in its
 # own cgroup under rex.service, so this leaves out system daemons, the provider's commands and this script.
-CG=/sys/fs/cgroup/user.slice/user-$(id -u).slice/user@$(id -u).service/app.slice/rex.service/cpu.stat
-cpu_usec() { awk '/^usage_usec/{print $2; f=1} END{if(!f) print 0}' "$CG" 2>/dev/null || echo 0; }
+# What remember.sh started again after a sleep counts as it did in the terminal it came from.
+CG=${CGROUPS:-/sys/fs/cgroup}/user.slice/user-$(id -u).slice/user@$(id -u).service/app.slice
+cpu_usec() { cat "$CG"/rex.service/cpu.stat "$CG"/rex-sandbox-keep-*.service/cpu.stat 2>/dev/null | awk '/^usage_usec/{n += $2} END{printf "%.0f\n", n}'; }
 
 # This sandbox's id. Asked again at every start, never read from a file: a sandbox made from a saved image
 # has another id than the one the image was saved from.
@@ -93,6 +95,8 @@ while sleep "$EVERY"; do
     fi
     continue
   fi
+  # What is open in the terminals, for when this sandbox comes back on another machine.
+  [ ! -f "$C/remember.sh" ] || bash "$C/remember.sh" save
   cpu=$(cpu_usec)
   pct=$(((cpu - prev_cpu) / (10000 * (now - last_tick)))) # percent of ONE core
   [ "$pct" -lt 0 ] && pct=0
@@ -103,6 +107,11 @@ while sleep "$EVERY"; do
   [ $((now - pty)) -lt $((EVERY * 2)) ] && why="terminal"
   [ "$pct" -ge "$CPU_PCT" ] && why="${why:+$why+}cpu${pct}"
   [ -e "$S/keep-awake" ] && [ "$(cat "$S/keep-awake")" -gt "$now" ] && why="${why:+$why+}keep-awake"
+
+  # Reasons that no terminal shows (sandbox/activity.sh). It arrives a moment after the sandbox is made.
+  HOLD=""
+  [ "$(type -t hold)" = function ] || [ ! -f "$C/activity.sh" ] || . "$C/activity.sh"
+  [ "$(type -t hold)" != function ] || hold "$now" "$last_busy"
 
   n=$(sessions)
   if [ "$n" = 0 ]; then
@@ -121,8 +130,9 @@ while sleep "$EVERY"; do
     no_session_since=0
   fi
 
-  if [ -n "$why" ]; then
-    last_busy=$now
+  if [ -n "$why$HOLD" ]; then
+    [ -z "$why" ] || last_busy=$now
+    why=${why:-$HOLD}
     if [ $((now - last_extend)) -ge "$EXTEND_EVERY" ]; then
       if self_extend; then
         last_extend=$now

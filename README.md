@@ -63,13 +63,14 @@ In Rex, open the command palette (Shift+Cmd+P on a Mac) and type `sandbox`:
 
 | Action | What it does |
 |---|---|
-| **Sandbox: New Session** | Asks for a name, makes the sandbox, connects it to your vault, opens it |
+| **Sandbox: New Session** | Asks for a name, makes the sandbox, connects it to your vault, opens it. With [your projects](#open-it-in-a-project) set it also asks which one, which agent and what to do |
 | **Sandbox: Sessions…** | Your sessions with their state. Pick one to open it, put it to sleep or delete it |
 
 Or from a shell:
 
 ```sh
 rex-sandbox new api-fix          # make a session
+rex-sandbox new api-fix --repo acme/api --agent claude --task "Fix the login redirect"   # in a project
 rex-sandbox list                 # your sessions: awake, asleep, busy or gone
 rex-sandbox wake api-fix         # wake it. Also mends a session that stopped connecting or lost its vault
 rex-sandbox sleep api-fix        # stop it now. Its disk is kept
@@ -78,15 +79,45 @@ ssh api-fix.rex-sandbox          # plain ssh works too
 rex-sandbox doctor               # check the setup, and list leftovers
 ```
 
-`new`, `list` and `wake` take `--json`.
+`new`, `list`, `wake` and `projects` take `--json`.
 
 With Rex 1.1 and later a session is a session of your own Rex server, with the sandbox's name, and its tab
 runs in the sandbox, so the `rex` command reaches it like any session of yours. With Rex 1.0 the session is
 on the sandbox's Rex server, which is a Rex host with the session's name:
 `rex -S api-fix ls`, `rex -S api-fix send -s api-fix 'make test'`.
 
-The actions can be run from a script: `rex do sandbox_new name=api-fix`, and `rex do sandbox_sessions
+The actions can be run from a script: `rex do sandbox_new name=api-fix` (also with `repo=`, `agent=` and
+`task=`), and `rex do sandbox_sessions
 name=api-fix` opens that session, waking it first, with no picker. For a list: `rex-sandbox list --json`.
+
+### Open it in a project
+
+Name your repositories and your agent once, in `~/.config/rex-sandbox/config`:
+
+```
+REPOS=acme/web,acme/api
+AGENT=jcode
+```
+
+**Sandbox: New Session** then asks for the project, a name, the agent and a task. The session's tab clones the
+repository, makes a branch with the session's name and starts the agent in it with your task. Leave the task
+blank to tell the agent yourself. From a shell it is `--repo`, `--agent` (`jcode`, `claude` or `shell`) and
+`--task`. `--repo` takes `owner/name`, or the name alone of a repository in `REPOS`.
+
+- **The clone runs in the tab, once the session is there,** so you see it. When it fails, the tab says so, shows
+  your task again and leaves you in a shell. Quit the agent and you are in a shell in the project.
+- **Private repositories** are reached through your vault, so it needs a GitHub service that can read them.
+- **Nothing is pushed.** The branch is in the sandbox only, until you or the agent push it.
+- **The agent has to be there.** A Boat sandbox has `claude`. Install `jcode` in your
+  [own setup](#your-own-setup): the tab waits for that script before it starts the agent.
+- **Claude Code asks whether you trust a new folder.** For a repository named in `REPOS` the answer is given for
+  you. For any other one it asks.
+- **jcode** has no option to start with a first message, and asks how to begin on a new machine. The tab answers
+  that and types your task. That reads jcode's screen, so a new jcode could change it: the task is then not
+  typed, and jcode waits for you.
+- **A repository that is already in your image** (`~/name`) is fetched and not cloned again. When another repository
+  has that folder, yours goes to `~/owner-name`.
+- The task goes to the sandbox through Boat and may be 8000 characters. Do not put a key in it.
 
 ### The Rex app
 
@@ -102,14 +133,24 @@ loads its config) sees each new terminal of a sandbox's session and puts one on 
 half a second later in our tests. When the sandbox is asleep, the tab says so, wakes it, and gives way to
 a terminal in the sandbox, about 2 seconds after a short sleep. The helper runs only while your Rex server
 has a sandbox's session, and ends a minute or two after the last one. A session is a sandbox's while it
-carries the sandbox's name: renamed, its new tabs stay on your computer.
+carries the sandbox's name, with or without the mark before it: renamed, its new tabs stay on your computer.
+
+**A sandbox's session has a mark before its name**, `⛵ api-fix` for one on Boat, so you tell it from a
+session on your computer at a glance. Only the Rex session carries it: the sandbox, its host and every
+`rex-sandbox` command use the plain name. `ICON=` in the config file, or `REX_SANDBOX_ICON=`, leaves it out.
+Any other value is a mark of your own, such as `ICON=[boat]`. A session keeps the mark it was made with, and is
+still found by its sandbox's name after you change the setting.
 
 **New Session** takes the app to the new session at once, before the sandbox exists. Its first tab, titled
-"Starting api-fix", draws a vault door in pixels with one gold bolt for each step, and the steps with their
-times beside it. Each bolt draws back when its step is done, the door swings open on the sandbox's prompt,
-and the tab gives way to the sandbox's own tab, which opened behind it: 5 to 12 seconds in our tests. On a
-narrow screen, such as a phone, the door stands above the words, and in a very small tab only the words
-show. The door takes about a quarter of one core while it draws, and needs `perl`, which a Mac has.
+"Starting api-fix", draws a scene in small pixels: Rex's dinosaur under a dusk sky in Rex's colors, the OneCLI vault of
+[onecli.sh](https://onecli.sh) and the sandbox on its cloud, with the steps and their times beside it. Each step moves one thing. The
+sandbox is built row by row, Rex and OneCLI drop into it, the vault's door opens on its keys (they stay
+inside) while a pipe carries sealed calls to the sandbox, and the dinosaur runs over to it. Then the
+sandbox's screen grows into its prompt, and the tab gives way to the sandbox's own tab, which opened
+behind it: 5 to 12 seconds in our tests. On a narrow screen, such as a phone, the scene stands above the
+words, and in a very small tab only the words show. The scene takes about a quarter of one core while it draws, and needs `perl`, which a Mac has.
+The scene is drawn with the sextant characters (six small pixels to a cell), which a terminal has to draw
+itself: `REX_SANDBOX_LOADER=blocks` draws it coarser, with half blocks that every terminal has, and
 `REX_SANDBOX_LOADER=plain` shows the steps as lines instead.
 
 Ctrl-C in that tab, or closing it, stops the making and removes what was made so far. When something fails,
@@ -146,6 +187,11 @@ A small watcher runs inside each sandbox. It looks every 20 seconds.
 - **Busy.** A terminal had input or output in the last 40 seconds, or the programs in your Rex session used
   more than 5% of a CPU. The sandbox stays on.
 - **Idle for 15 minutes.** The sandbox stops. Your files, your Rex session and the vault session are kept.
+  Typing, output and a busy CPU count as work, in any of its terminals. An agent that waits for you, or a shell that is
+  only open, does not. Two more things keep it awake (`sandbox/activity.sh`):
+  - **A command that says nothing**, such as tests that wait for a server: up to 30 minutes after its last output.
+  - **Somebody who uses a demo's link** (`boat host <port> --localhost`): 10 minutes after each visit. A page left open
+    that only asks for news in the background counts for half an hour.
 - **Closed for 10 minutes.** You closed the Rex session (its last tab). The watcher ends the vault session,
   then stops the sandbox. If you wake it later it gets a new vault session and a new Rex session. With Rex
   1.1 the 10 minutes start a minute after you close it in the app, because Rex keeps a closed session 60
@@ -166,8 +212,35 @@ is empty. A sandbox that fell asleep by itself and that you come back to an hour
 second way.
 
 A connection never wakes a sandbox by accident: ssh to a sleeping session is refused in a quarter of a second
-with `api-fix is asleep`. Only `wake` and the palette's **Open** wake it. With Rex 1.1 a sleeping session
-stays in your sidebar and its tab waits: clicking it does not wake the sandbox, **Open** does. In our tests
+with `api-fix is asleep`. Only `wake`, the palette's **Open** and Enter in a sleeping tab wake it.
+
+**When it is asleep, the tab says so.** With Rex 1.1 a sleeping session stays in your sidebar. The Rex app shows its
+tabs as failed, because their host cannot be reached. Within seconds of the stop, however it was stopped, a note that says `api-fix is asleep` takes the place of each terminal, in the same tab. Press Enter: the
+note shows the steps while they happen (Boat starts the sandbox, the vault connects, Rex reconnects your
+terminals), and then your terminal is there again. The steps show in every tab of the sandbox, also when you
+wake it from the palette or a shell. The note keeps the icon of the agent that
+was open, and the session's name has a 💤 for as long as it sleeps. It is a pane on your computer. Close it and the terminal gets a new
+tab once the sandbox is awake. The helper `rex-sandbox tabs` opens it, after asking the provider, so it does not
+show when only your own network is down. The app's **Retry** button does not wake a sandbox.
+
+**Back to where you were.** After a short sleep every program is still open. After a long one the sandbox is on
+another machine and its programs are gone, so each terminal is brought back by what was noted while it was awake
+(`sandbox/remember.sh`, every 20 seconds, kept in the sandbox only):
+
+- Every terminal is in the folder it was in.
+- Coding agents open their conversation again, in whichever tab, also when you started them by hand: Claude Code,
+  jcode and Codex the very one that was open, OpenCode, Pi and Cursor the newest one of that folder. They keep how
+  they were started (the model, the permission or approval mode). They wait for you and do not go on by themselves.
+  An agent you had quit stays quit.
+- Another program, such as a development server, is named and not started again, unless you list it. In its folder:
+  `bash ~/.config/rex-sandbox/remember.sh keep ./demo.sh`. The list belongs to the sandbox, each line has a folder and a
+  command, and they start side by side with a log each. `kept` shows the list with the logs, and
+  `drop` takes the lines of the folder off it. Give each its own port.
+- What was on the screen of a plain shell, and `/tmp`, are gone.
+
+A sandbox made with an older version gets this at its next wake, so it works from the sleep after that.
+
+Clicking a tab of a sleeping sandbox does not wake it. In our tests
 the tab was back and took typing 2.4 seconds after the wake started, with a program in it still counting.
 `wake` also opens a new tab in the session when you closed its last one.
 
@@ -212,10 +285,14 @@ require("rex_sandbox").setup{
 | `size` | `--size` | `SIZE` | `small` |
 | `image` | `--image` | `IMAGE` | a plain sandbox |
 | `custom` | `--custom` | `CUSTOM` | `~/.config/rex-sandbox/custom.sh` when it exists |
+| | `--repo` | `REPOS` (the ones to choose from) | none: a plain sandbox |
+| | `--agent` | `AGENT` | `shell`. `AGENT` counts only with a repository or a task |
+| | `--task` | | none |
 | | | `BOAT_ENVIRONMENT` | `rex-sandbox`, made for you |
 | | | `KIND` | `claude` (the agent OneCLI sets the session up for) |
 | | | `TABS` | `auto`: the tab on your computer's Rex when it is 1.1 or later. `sandbox`: the 1.0 way |
-| | | `LOADER` | `door`: New Session's tab draws the vault door. `plain`: the steps as lines |
+| | | `ICON` | the mark before a session's name in the Rex app. Boat's is `⛵`. `ICON=` for none |
+| | | `LOADER` | `door`: New Session's tab draws the scene. `blocks`: the scene in coarser pixels, for a terminal without sextant characters. `plain`: the steps as lines |
 | `cli` | | | `rex-sandbox` |
 | `label`, `category`, `keys` | | | how the actions are named, grouped and bound |
 
@@ -278,7 +355,7 @@ sequenceDiagram
   that sign-in from inside a session: it listed its own sandbox only, could extend and stop it, and was
   refused when it tried to read, run a command in, stop or delete another sandbox, make a sandbox, make an
   API key or make an environment. The watcher needs it to stop the sandbox. When Boat no longer knows the
-  environment, as after a switch to another Boat account or organization, `new` makes it again there. To use
+  environment, as after a switch to another Boat account or organization, `new` makes it again there and says so. To use
   an environment of your own instead, set `BOAT_ENVIRONMENT`. That one is never made for you.
 - **ssh checks the host key.** Each sandbox's host key is read through Boat's API, not on first connect, and
   ssh is strict about it. When a sandbox comes back at a new address after a long sleep, the address and key
@@ -478,7 +555,14 @@ kept Rex 1.0.1 as their own server, and that was enough for them.
   4 seconds in: within a second nothing of it was left at Boat, OneCLI, the Rex server or this computer.
   `REX_SANDBOX_LOADER=plain`, given as a variable only, reached the tab and showed the lines. Also seen,
   with a stand-in for the making: a phone's 46 by 44 and an 80 by 24 tab. The door used 2.8 seconds of CPU
-  in 12 seconds, 12 MB of memory, and wrote 88 KB a second to the tab.
+  in 12 seconds, 12 MB of memory, and wrote 88 KB a second to the tab. The scene that replaced the door
+  (28 December, a Mac, Rex server 1.1.0-preview.4): a session made live in 4.8 seconds with the four steps
+  and their times, "is ready", and the sandbox's tab left in the session. A vault that does not exist: the
+  cross on the second step, OneCLI's reason, "sandbox … deleted" and "Nothing was left behind". In both the
+  app was on another session, so the tab stayed 80 by 24 and showed the words alone. A Rex terminal made at
+  142 by 47 held the scene as 47 rows of 142 cells, each sextant one cell wide. Not seen yet: the scene as the
+  Rex app draws it. It was looked at only in a terminal of our own (142 by 47, a phone's 46 by 44, a failure,
+  `blocks`, and a tab growing from 80 by 24 in the middle of a run), where it writes about 175 KB a second.
 - **New terminals in a sandbox's session** (27 December, the same server, terminals made through the API
   with no host, as the app's New Tab makes them): a new tab and a split were on the sandbox 0.5 to 0.7
   seconds after they were made (0.2 seconds before the provider was asked first), in the same window and
@@ -519,12 +603,13 @@ sh test/install.sh                                                   # the insta
 sh test/relay.sh                                                     # the relay, against a service on this computer
 sh test/pack.sh                                                      # the first command: what is sent, and its size
 sh test/failed.sh                                                    # a sandbox that is not made: the environment, try again, close
+sh test/icon.sh                                                      # the mark before a session's name, and finding the session under any mark
 rex do test/smoke.lua plugin=$PWD/rex_sandbox.lua action=sessions    # one action, prompts answered by arguments
 shellcheck -S warning bin/rex-sandbox examples/custom.sh install.sh providers/*.sh sandbox/setup.sh sandbox/rex-sandbox-watch test/*.sh
 ```
 
 Every pull request into `main` runs the same checks in CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)):
-shellcheck and a syntax check of every script on Linux, then the four tests on Linux and on macOS, with the
+shellcheck and a syntax check of every script on Linux, then the five tests on Linux and on macOS, with the
 stable Rex release. They need no Boat, no OneCLI and no Rex server. `main` takes changes only through a pull
 request whose checks passed.
 

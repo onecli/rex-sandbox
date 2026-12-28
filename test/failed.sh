@@ -27,7 +27,7 @@ openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "$tmp/box.pem"
 # sb1: at once, or after one refusal when "once" is there too.
 cat >"$bin/boat" <<'EOS'
 #!/bin/bash
-if [ "$1" = exec ]; then echo "boat exec $2" >>"$FAKE/calls"; else echo "boat $*" >>"$FAKE/calls"; fi
+if [ "$1" = exec ]; then echo "boat exec $2" >>"$FAKE/calls"; echo "$*" >>"$FAKE/exec"; else echo "boat $*" >>"$FAKE/calls"; fi
 case "$1 $2" in
   "env list") if [ -f "$FAKE/env" ]; then echo '{"environments":[{"name":"rex-sandbox"}]}'; else echo '{"environments":[]}'; fi ;;
   "env new") [ ! -f "$FAKE/no-env-new" ] || { echo '{"error":"not allowed"}'; exit 1; }; touch "$FAKE/env"; echo '{}' ;;
@@ -79,7 +79,7 @@ cat >"$tmp/tab.py" <<'EOS'
 # typed piece by piece, a fifth of a second apart, the way a slow line brings it. The screen is read all the
 # while, so the command is never held up by what it draws. How long the command went on after the last key
 # goes to $FAKE/after, in seconds. Ends with 1 when keys are left or the command is not over in 40 s.
-import os, pty, select, sys, time, fcntl, struct, termios
+import os, pty, re, select, sys, time, fcntl, struct, termios
 NAMES = {"enter": ["\r"], "ctrl-c": ["\x03"], "down": ["\x1b[B"], "f2": ["\x1bOQ"], "alt-down": ["\x1b\x1b[B"],
          "down-in-two": ["\x1b[", "B"], "f2-in-two": ["\x1bO", "Q"]}
 keys, seen, end, last = [k for k in sys.argv[1].split(",") if k], b"", time.time() + 40, time.time()
@@ -87,6 +87,11 @@ pid, fd = pty.fork()
 if pid == 0:
     os.execvp(sys.argv[2], sys.argv[2:])
 fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 120, 0, 0))
+
+
+def screen(data):
+    """What was drawn, with no colors, no cursor moves and no spaces: the door jumps over a cell that is empty."""
+    return re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07]*\x07|\s", b"", data)
 
 
 def read_for(seconds):
@@ -117,10 +122,10 @@ def type_key(key):
     return True
 
 
-going = True
+going, drawn = True, b""
 while going and time.time() < end:
     going = read_for(0.2)
-    if going and keys and b"Q: close" in seen:
+    if going and keys and b"Q:close" in screen(seen):
         key = keys.pop(0)
         if key.startswith("wait:"):
             going = read_for(float(key[5:]))
@@ -128,11 +133,14 @@ while going and time.time() < end:
         going = read_for(0.3) and type_key(key)
         last = time.time()
         if key in ("enter", "q", "ctrl-c"):
+            drawn += seen
             seen = b""
 if going:
     os.kill(pid, 9)
     sys.exit(1)
 os.waitpid(pid, 0)
+with open(os.path.join(os.environ["FAKE"], "screen"), "wb") as f:
+    f.write(screen(drawn + seen))
 with open(os.path.join(os.environ["FAKE"], "after"), "w") as f:
     f.write("%d\n" % (time.time() - last))
 sys.exit(0 if not keys else 1)
@@ -163,9 +171,10 @@ start() {
 tab() {
   loader=$1 keys=$2
   shift 2
+  set -- "$@" python3 "$tmp/tab.py" "$keys" "$here/bin/rex-sandbox" new demo --size small --tab-of session:1
+  [ -z "${project:-}" ] || set -- "$@" --repo acme/web --agent claude --task "$task"
   env -i HOME="$tmp/home" PATH="$bin:$PATH" TERM=xterm LANG=C.UTF-8 TMPDIR="$tmp" FAKE="$FAKE" REX_BLOCK=block:1 \
-    REX_SANDBOX_HOME="$FAKE/state" REX_SANDBOX_LOADER="$loader" "$@" \
-    python3 "$tmp/tab.py" "$keys" "$here/bin/rex-sandbox" new demo --size small --tab-of session:1 >/dev/null ||
+    REX_SANDBOX_HOME="$FAKE/state" REX_SANDBOX_LOADER="$loader" "$@" >/dev/null ||
     fail "the tab did not end as it should"
 }
 
@@ -185,6 +194,8 @@ for loader in door plain; do
   tab "$loader" ""
   is '^boat env new rex-sandbox' 1
   is '^boat new ' 2
+  # The door breaks a long line where it likes, the plain steps do not.
+  [ "$loader" = door ] || grep -q 'madetheenvironmentrex-sandboxintheBoataccount' "$FAKE/screen" || fail "it does not say that the environment was made"
   is 'set_block_label.*"Failed: demo"' 0
   is '^onecli sessions end ' 0
   kept
@@ -212,6 +223,20 @@ for loader in door plain; do
   is '^onecli sessions end pretend' 1
   kept
   echo "ok ($label): Enter tries again, and when that works the session stays"
+
+  # With a repository, an agent and a task: the second try carries all three into the sandbox.
+  start "project-$loader" env works once
+  task='say "hi"; $x'
+  project=1
+  tab "$loader" enter
+  project=""
+  kept
+  sent=""
+  for pack in $(grep -oE '<<<[A-Za-z0-9+/=]+' "$FAKE/exec" | cut -c4-); do
+    sent=$sent$(printf '%s' "$pack" | openssl base64 -d -A | tar -xzOf - .config/rex-sandbox/project.json 2>/dev/null || true)
+  done
+  [ "$(printf '%s' "$sent" | jq -r '"\(.repo) \(.agent) \(.task)"')" = "acme/web claude $task" ] || fail "the second try sent '$sent'"
+  echo "ok ($label): the repository, the agent and the task are there when it is tried again"
 
   # Any other failure offers no billing page.
   start "other-$loader" env

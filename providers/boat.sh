@@ -22,12 +22,17 @@
 #   provider_named                                    print "<id> <name>" for every sandbox rex-sandbox made
 #   provider_delete_hint <id>                         print the provider's own command that deletes a sandbox
 #
+#   PROVIDER_ICON                                     optional: a mark put before a session's name in the Rex app
+#
 # Nothing secret may go through provider_create or provider_run: Boat can keep what commands print.
 # $STATE (rex-sandbox's own folder) is there for a small note of the provider's own.
 #
 # The files in sandbox/ run inside the sandbox and call Boat too: the watcher stops its own sandbox with
 # `boat stop`. For that a sandbox needs Boat's own sign-in, which Boat limits to that one sandbox: it cannot
 # see or touch your other sandboxes, your environments or your keys.
+
+# shellcheck disable=SC2034 # bin/rex-sandbox reads it
+PROVIDER_ICON='⛵'
 
 export BOAT_NO_UPDATE=1
 # The account inside a Boat sandbox.
@@ -88,6 +93,8 @@ provider_create() {
     grep -qi 'no environment named' "$idfile.err" 2>/dev/null; then
     rm -f "$STATE/boat-environment"
     _boat_environment >/dev/null 2>"$idfile.err" || return 0
+    # Said, because it can also mean that you are in another account than you think.
+    say "made the environment $BOAT_ENV_DEFAULT in the Boat account or organization you are in now"
     _boat_new "$idfile" "${args[@]}"
   fi
   return 0

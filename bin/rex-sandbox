@@ -2,6 +2,10 @@
 # rex-sandbox: each Rex session in its own cloud sandbox, with one OneCLI session and no keys inside.
 #
 #   rex-sandbox new [name]       make a sandbox, connect it to your vault, open a Rex session in it
+#     --repo <owner/name>          open it in this repository, on a new branch with the session's name
+#     --agent <jcode|claude|shell> start this agent there
+#     --task <text>                and give it this to do
+#   rex-sandbox projects         the repositories of your settings (REPOS)
 #   rex-sandbox list             your sandbox sessions and whether each is awake
 #   rex-sandbox wake <name>      wake a sleeping sandbox and learn where it is now
 #   rex-sandbox sleep <name>     stop a sandbox. Its disk is kept and it costs nothing while stopped
@@ -9,9 +13,10 @@
 #   rex-sandbox doctor           check that everything it needs is here and signed in
 #   rex-sandbox connect <name>   (used by ssh) carry one connection to the sandbox. Never wakes it
 #   rex-sandbox tabs [--start]   (started by the plugin) keep every terminal of a sandbox's session in it
+#   rex-sandbox asleep <name>    (opened by "tabs") the note in a sleeping sandbox's tab. Enter wakes it
 #   rex-sandbox state <name>     awake, asleep, starting or gone, as the provider says
 #
-# Add --json to new, list and wake for one JSON answer on standard output.
+# Add --json to new, list, wake and projects for one JSON answer on standard output.
 # Settings come from flags, then REX_SANDBOX_* variables, then ~/.config/rex-sandbox/config (KEY=value lines).
 umask 077
 export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
@@ -33,7 +38,9 @@ mkdir -p "$STATE/sessions" "$STATE/ssh.d" "$STATE/known_hosts.d"
 if [ -f "$STATE/config" ]; then
   while IFS='=' read -r k v; do
     case "$k" in
-      VAULT | SERVICES | SIZE | IDLE_MINUTES | CLOSE_MINUTES | IMAGE | CUSTOM | ONECLI | REX | KIND | PROVIDER | BOAT_ENVIRONMENT | TABS | LOADER)
+      VAULT | SERVICES | SIZE | IDLE_MINUTES | CLOSE_MINUTES | IMAGE | CUSTOM | ONECLI | REX | KIND | PROVIDER | BOAT_ENVIRONMENT | TABS | LOADER | ICON | REPOS | AGENT)
+        # An empty ICON means no mark, so REX_SANDBOX_ICON= wins over the file as any set variable does.
+        [ "$k" = ICON ] && [ -n "${REX_SANDBOX_ICON+set}" ] && continue
         eval "cur=\${REX_SANDBOX_$k:-}"
         # shellcheck disable=SC2154
         [ -n "$cur" ] || export "REX_SANDBOX_$k=$v"
@@ -55,6 +62,21 @@ PROVIDER=${REX_SANDBOX_PROVIDER:-boat}
 
 # shellcheck source=../providers/boat.sh
 . "$ROOT/providers/$PROVIDER.sh" || { echo "rex-sandbox: no provider named $PROVIDER" >&2; exit 2; }
+
+# The mark before a session's name in the Rex app, so a session that runs in a sandbox is told from one on
+# this computer at a glance: the provider's own (PROVIDER_ICON), or REX_SANDBOX_ICON. Set and empty: none.
+# Only the Rex session carries it. The sandbox, its host and every rex-sandbox command keep the plain name.
+ICON=${REX_SANDBOX_ICON-${PROVIDER_ICON:-}}
+# It becomes part of a Rex session's label, which takes no control character.
+case $ICON in *[[:cntrl:]]*) echo "rex-sandbox: ICON has a control character in it" >&2; exit 2 ;; esac
+rex_label() { printf '%s' "${ICON:+$ICON }$1"; }
+# For jq: a session's label without such a mark, so a session is found by its sandbox's name. The mark set
+# now is taken off as it is, whatever its characters. Otherwise any run of characters that are not plain
+# ASCII, then spaces, is taken off: the provider's mark, or one a session was made with before ICON changed.
+# A sleeping one has a mark after its name too, which the tabs helper puts there and takes off.
+JQ_PLAIN="def plain: sub(\" 💤\$\"; \"\") | $(printf '%s' "$ICON" | jq -Rs . 2>/dev/null || echo '""') as \$i
+  | if \$i != \"\" and startswith(\$i + \" \") then .[(\$i | length) + 1:] | sub(\"^ +\"; \"\")
+    else sub(\"^[^ -~]+ +\"; \"\") end;"
 
 JSON=""
 say() { echo "rex-sandbox: $*" >&2; }
@@ -102,10 +124,30 @@ rex_host_id() { # name address
 # host <hostid> and how many it has: "<id> <on host> <all>" per line.
 rex_sessions_by_host() { # name hostid
   local s
-  for s in $("$REX" api call session.list 2>/dev/null | jq -r --arg l "$1" '.sessions // [] | sort_by(.label != $l) | .[].session_id'); do
+  for s in $("$REX" api call session.list 2>/dev/null | jq -r --arg l "$1" "$JQ_PLAIN"' .sessions // [] | sort_by((.label | plain) != $l) | .[].session_id'); do
     "$REX" api call session.list_blocks "$(jq -cn --arg s "$s" '{session_id: $s}')" 2>/dev/null |
       jq -r --arg s "$s" --arg h "$2" '"\($s) \([.blocks[]? | select(.host == $h)] | length) \(.blocks | length)"'
   done
+}
+
+# The size at which the Rex app draws a tab now, as {"columns": n, "rows": n}, or nothing when no client
+# shows one. The Rex app 1.0.2 draws a tab on another host at the size the terminal was made with and does
+# not follow the size it then asks for, so a terminal made at the default 80 by 24 wraps every longer line
+# in a full-width tab. It is the size the owner of a terminal on this computer asked for last, over every
+# session here: a terminal on another host takes a second to ask.
+rex_tab_size() {
+  local s b
+  for s in $("$REX" api call session.list 2>/dev/null | jq -r '.sessions[]?.session_id'); do
+    for b in $("$REX" api call session.list_blocks "$(jq -cn --arg s "$s" '{session_id: $s}')" 2>/dev/null | jq -r '.blocks[]? | select(.host == null) | .block_id'); do
+      "$REX" api call block.method "$(jq -cn --arg s "$s" --arg b "$b" '{session_id: $s, block_id: $b, method: "size"}')" 2>/dev/null
+    done
+  done | jq -sc '
+    def at: (capture("^(?<d>[0-9-]+T[0-9:]+)(?:\\.[0-9]+)?(?<z>Z|[+-][0-9]{2}:[0-9]{2})$")
+      | ((.d + "Z") | fromdate) - (if .z == "Z" then 0 else
+          ((.z[1:3] | tonumber) * 3600 + (.z[4:6] | tonumber) * 60) * (if .z[0:1] == "-" then -1 else 1 end) end)) // 0;
+    [.[] | select(type == "object" and .owner != null) | .owner as $o | .desired[]? | select(.client_id == $o)
+      | select(.columns > 0 and .rows > 0) | {columns, rows, at: ((.updated_at // "") | at)}]
+    | max_by(.at) // empty | {columns, rows}' 2>/dev/null
 }
 
 # The session of the Rex server here whose tab runs on the sandbox, made when there is none. Prints its id.
@@ -124,12 +166,16 @@ rex_open_tab() { # name hostid [session] [behind]
     done <<EOF
 $(rex_sessions_by_host "$name" "$hid")
 EOF
-    line=$("$REX" api call session.list 2>/dev/null | jq -r --arg l "$name" '[.sessions[]? | select(.label == $l) | .session_id][0] // empty')
+    line=$("$REX" api call session.list 2>/dev/null | jq -r --arg l "$name" "$JQ_PLAIN"' [.sessions[]? | select((.label | plain) == $l) | .session_id][0] // empty')
     if [ -n "$line" ] && [ "$("$REX" api call session.list_blocks "$(jq -cn --arg s "$line" '{session_id: $s}')" 2>/dev/null | jq '.blocks | length')" = 0 ]; then
       sid=$line
     fi
   fi
-  layout=$(jq -cn --arg h "$hid" '{block: {flavor: "com.superlogical.terminal.shell", host: $h}}')
+  # Made at the size the app draws at (rex_tab_size), or the app draws it 80 columns wide.
+  # With a project (PROJECT, only while "new" runs) the tab starts sandbox/project.sh, else the login shell.
+  layout=$(jq -cn --arg h "$hid" --argjson z "$(z=$(rex_tab_size); echo "${z:-null}")" --arg c "${PROJECT:+$PROJECT_RUN}" \
+    '((if $z then {size: $z} else {} end) + (if $c != "" then {shell: "none", command: ["/bin/bash", "-lc", $c]} else {} end)) as $o
+    | {block: ({flavor: "com.superlogical.terminal.shell", host: $h} + (if ($o | length) > 0 then {options: $o} else {} end))}')
   t0=$(now_ms)
   while :; do
     if [ -n "$sid" ]; then
@@ -138,7 +184,7 @@ EOF
         return 0
       }
     else
-      r=$("$REX" api call session.create "$(jq -cn --arg n "$name" --argjson l "$layout" '{label: $n, initial_windows: [{layout: $l}]}')" 2>&1) &&
+      r=$("$REX" api call session.create "$(jq -cn --arg n "$(rex_label "$name")" --argjson l "$layout" '{label: $n, initial_windows: [{layout: $l}]}')" 2>&1) &&
         { printf '%s' "$r" | jq -r '.session_id // empty'; return 0; }
     fi
     case "$r" in *"not been reached"*) ;; *) say "Rex did not open the tab: $(printf '%s' "$r" | tail -1)"; return 1 ;; esac
@@ -267,7 +313,7 @@ start_vault_session() { # name dir
 # HAND_WHY.
 HAND_SID="" HAND_WHY=""
 hand_over() { # name id dir [tabs]
-  local name=$1 id=$2 dir=$3 tabs=${4:-sandbox} api apienv="" ct
+  local name=$1 id=$2 dir=$3 tabs=${4:-sandbox} api apienv="" ct run=""
   HAND_SID="" HAND_WHY=""
   wait "$VS_PID" 2>/dev/null
   HAND_SID=$(jq -r '.id // empty' "$dir/session.json" 2>/dev/null)
@@ -278,6 +324,7 @@ hand_over() { # name id dir [tabs]
     printf '%s' "$api" | grep -Eq '^https?://[A-Za-z0-9._:/-]+$' || { HAND_WHY="OneCLI answered an API address I do not trust: $api"; return 1; }
     apienv="ONECLI_API_HOST=$api"
   fi
+  [ -z "$PROJECT" ] || run=" -- /bin/bash -lc '$PROJECT_RUN'"
   ct=$(jq -j '.token // empty' "$dir/session.json" |
     openssl pkeyutl -encrypt -pubin -inkey "$dir/box.pub" -pkeyopt rsa_padding_mode:oaep 2>/dev/null |
     base64 | tr -d '\n')
@@ -315,7 +362,7 @@ rm -f \$C/rex-sessions-left
 if [ \"\${n:-0}\" = 0 ] && [ $tabs = sandbox ]; then
   n=0
   for i in 1 2 3 4 5 6 7 8 9 10 11 12; do
-    rex new $name >/dev/null 2>&1 && { n=1; break; }
+    rex new $name$run >/dev/null 2>&1 && { n=1; break; }
     sleep 0.25
   done
   [ \$n = 1 ] || { echo 'Rex could not open a session'; exit 5; }
@@ -323,6 +370,67 @@ fi
 until [ -f \$C/setup-ok ] || [ -f \$C/setup-failed ]; do sleep 0.03; done
 [ -f \$C/setup-failed ] && { cat \$C/setup-failed; exit 3; }
 echo ok" >"$dir/reply" || { HAND_WHY="the sandbox could not be connected: $(tail -3 "$dir/reply" 2>/dev/null | tr '\n' ' ')"; return 1; }
+}
+
+# ------------------------------------------------------------------------------------------------ project
+
+# What a new session opens in, as one line of JSON (see project_json), or nothing for a plain shell. It goes
+# into the sandbox as a file, and the session's first tab runs sandbox/project.sh, which reads it: the clone,
+# the branch and the agent are the tab's own work, so they cost "new" no time and the tab shows them.
+PROJECT=""
+# shellcheck disable=SC2016 # $HOME is the sandbox's
+PROJECT_RUN='exec bash "$HOME/.config/rex-sandbox/project.sh"'
+
+# REPOS, one repository a line.
+repos() { printf '%s' "${REX_SANDBOX_REPOS:-}" | tr ', ' '\n\n' | grep -E '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$'; }
+
+# A repository as owner/name. Taken: owner/name, its address at GitHub, or the name alone of one in REPOS.
+full_repo() {
+  local r=${1#https://github.com/} found
+  r=${r%/} r=${r%.git}
+  case "$r" in
+    */*) ;;
+    *)
+      found=$(repos | awk -F/ -v n="$r" 'tolower($2) == tolower(n)')
+      [ -n "$found" ] || die "no repository named $r in REPOS. Give it as owner/name"
+      [ "$(printf '%s\n' "$found" | wc -l)" -eq 1 ] || die "more than one repository in REPOS is named $r. Give it as owner/name"
+      r=$found
+      ;;
+  esac
+  printf '%s' "$r" | grep -Eq '^[A-Za-z0-9_-][A-Za-z0-9_.-]*/[A-Za-z0-9_-][A-Za-z0-9_.-]*$' || die "not a GitHub repository: $1"
+  printf '%s' "$r"
+}
+
+# Sets PROJECT from --repo, --agent and --task. AGENT in the settings counts only with a repository, so that a
+# session without one stays the plain shell it was. "trusted" is a repository named in REPOS: Claude Code asks
+# whether to trust a folder, and is told yes for those only.
+project_json() { # name repo agent task
+  local name=$1 repo=$2 agent=$3 task=$4 trusted=false
+  PROJECT=""
+  [ -z "$repo" ] || repo=$(full_repo "$repo") || exit 1
+  [ -n "$agent" ] || { [ -z "$repo$task" ] || agent=${REX_SANDBOX_AGENT:-shell}; }
+  case "$agent" in
+    "" | jcode | claude | shell) ;;
+    *) die "the agent is jcode, claude or shell, not $agent" ;;
+  esac
+  [ -z "$task" ] || [ "$agent" != shell ] || die "a task needs an agent: --agent jcode or --agent claude"
+  # It travels in the first command, which has to stay small.
+  [ "${#task}" -le 8000 ] || die "the task is over 8000 characters. Put it in the repository or an issue, and name that"
+  [ -n "$repo" ] || [ "${agent:-shell}" != shell ] || return 0
+  [ -n "$repo" ] && repos | grep -Fxiq -- "$repo" && trusted=true
+  PROJECT=$(jq -cn --arg r "$repo" --arg b "$name" --arg a "$agent" --arg t "$task" --argjson k "$trusted" \
+    '{repo: $r, branch: $b, agent: $a, task: $t, trusted: $k}')
+}
+
+# The repositories and the agent of the settings, for the plugin's questions.
+cmd_projects() {
+  local list
+  list=$(repos | awk '!seen[tolower($0)]++')
+  if [ "${1:-}" = --json ]; then
+    jq -cn --arg l "$list" --arg a "${REX_SANDBOX_AGENT:-shell}" '{repos: ($l | split("\n") | map(select(. != ""))), agent: $a}'
+  else
+    printf '%s\n' "${list:-No repositories yet. Add a line to $STATE/config: REPOS=owner/name,owner/other}"
+  fi
 }
 
 # ---------------------------------------------------------------------------------------------------- new
@@ -359,6 +467,10 @@ pack_files() { # dir
   if [ -n "$CUSTOM" ]; then
     cp "$CUSTOM" "$home/$c/custom.sh" || return 1
     list+=("$c/custom.sh")
+  fi
+  if [ -n "$PROJECT" ]; then
+    lean "$ROOT/sandbox/project.sh" >"$home/$c/project.sh" && printf '%s\n' "$PROJECT" >"$home/$c/project.json" || return 1
+    list+=("$c/project.sh" "$c/project.json")
   fi
   if [ -s "$dir/current" ]; then
     cp "$dir/current" "$home/$c/current" || return 1
@@ -402,7 +514,7 @@ first_visit() { # id dir
 mkdir -p \$C
 if ! pgrep -f \"bash \$C/setup.sh\" >/dev/null; then
   # Nothing from an earlier run (a saved image) may pass for this run's answer.
-  rm -f \$C/setup-ok \$C/setup-failed \$C/sandbox-id \$C/current
+  rm -f \$C/setup-ok \$C/setup-failed \$C/sandbox-id \$C/current \$C/custom-done \$C/project.json
   base64 -d | tar -xzf - -C \$HOME || { echo 'the files from your computer could not be unpacked'; exit 3; }
   chmod 700 \$HOME/.ssh
   setsid nohup bash \$C/setup.sh >/dev/null 2>&1 </dev/null &
@@ -437,7 +549,8 @@ step() {
 }
 
 # A list of strings as a JSON array. Options travel as data: jq would read a --vault of its own.
-json_args() { if [ $# -eq 0 ]; then echo '[]'; else printf '%s\0' "$@" | jq -Rsc 'split("\u0000") | .[:-1]'; fi; }
+# The x ends the input, and is taken off again: jq 1.6 drops a NUL at the very end, and newer ones keep it.
+json_args() { if [ $# -eq 0 ]; then echo '[]'; else { printf '%s\0' "$@"; printf x; } | jq -Rsc 'split("\u0000") | .[:-1]'; fi; }
 
 # New Session from the plugin, with Rex 1.1: make the session here first, with one tab that runs the rest of
 # "new" (with --tab-of), and answer at once, so the app goes to it and shows the steps while they happen. The
@@ -445,7 +558,7 @@ json_args() { if [ $# -eq 0 ]; then echo '[]'; else printf '%s\0' "$@" | jq -Rsc
 start_in_tab() { # name [options of new...]
   local name=$1 sid cmd r
   shift
-  sid=$("$REX" api call session.create "$(jq -cn --arg n "$name" '{label: $n}')" 2>/dev/null | jq -r '.session_id // empty')
+  sid=$("$REX" api call session.create "$(jq -cn --arg n "$(rex_label "$name")" '{label: $n}')" 2>/dev/null | jq -r '.session_id // empty')
   [ -n "$sid" ] || die "Rex did not make the session $name"
   # The tab is started by the Rex server, with its environment, not this one: settings given here as
   # REX_SANDBOX_* variables go with the command (env), so they hold in the tab as well.
@@ -512,10 +625,11 @@ tab_forward() {
 
 # The tab of start_in_tab. The work runs in a session of its own: closing the tab stops the work, which then
 # removes what it made, and Ctrl-C stops it too. With perl it shows a vault door with a bolt per step
-# (bin/rex-sandbox-door), else the steps as lines (REX_SANDBOX_LOADER=plain asks for those). Done: the
-# sandbox's tab, open behind this one, comes forward, and this tab ends, so Rex closes it. When it fails: say
-# why, then Enter tries again with the same name and options, and Q, Ctrl-C or ten minutes with no key close
-# the session. Nothing is tried again without a key: each try counts against the limits of the Boat plan.
+# (bin/rex-sandbox-door), else the steps as lines (REX_SANDBOX_LOADER=plain asks for those, and blocks for the
+# scene in coarser pixels). Done: the sandbox's tab, open behind this one, comes forward, and this tab ends, so
+# Rex closes it. When it fails: say why, then Enter tries again with the same name and options, and Q, Ctrl-C or
+# ten minutes with no key close the session. Nothing is tried again without a key: each try counts against the
+# limits of the Boat plan.
 tab_view() { # name [options of new...]
   while tab_try "$@"; do tab_label "Starting $1"; done
   "$REX" kill "$TAB_SID" >/dev/null 2>&1
@@ -555,7 +669,7 @@ tab_try() { # name [options of new...]
     # The door stops the work on Ctrl-C and when the tab closes. Bash runs a trap only after the door ends.
     trap ':' INT
     trap 'exit 129' HUP TERM
-    REX_SANDBOX_TAB_STATUS=$st REX_SANDBOX_TAB_VIEWER=$$ perl "$ROOT/bin/rex-sandbox-door" "$name" "$dir" \
+    REX_SANDBOX_TAB_STATUS=$st REX_SANDBOX_TAB_VIEWER=$$ REX_SANDBOX_LOADER="${REX_SANDBOX_LOADER:-door}" perl "$ROOT/bin/rex-sandbox-door" "$name" "$dir" \
       "$SELF" new "$name" "$@" --tab-of "$TAB_SID"
     rc=$?
     r=$(cat "$st" 2>/dev/null)
@@ -638,7 +752,7 @@ undo_work() {
   ) &
   [ -n "$N_HOSTED" ] && { rex_forget_tabs "$N_NAME"; "$REX" hosts remove "$N_NAME" >/dev/null 2>&1; }
   wait
-  rm -f "$(session_file "$N_NAME")" "$STATE/ssh.d/$N_NAME.conf" "$STATE/known_hosts.d/$N_NAME"
+  rm -f "$(session_file "$N_NAME")" "$STATE/sessions/$N_NAME.project" "$STATE/ssh.d/$N_NAME.conf" "$STATE/known_hosts.d/$N_NAME"
   rm -rf "$N_TMP"
 }
 
@@ -655,7 +769,7 @@ undo_new() {
 }
 
 cmd_new() {
-  local name="" id="" tmp ipid state host port lock sock address i why tabs hid rsid tpid in_tab=""
+  local name="" id="" tmp ipid state host port lock sock address i why tabs hid rsid tpid in_tab="" repo="" agent="" task=""
   local pass=()
   while [ $# -gt 0 ]; do
     case "$1" in
@@ -668,6 +782,9 @@ cmd_new() {
       --idle) IDLE_MINUTES=$2; pass+=("$1" "$2"); shift ;;
       --image) export REX_SANDBOX_IMAGE=$2; pass+=("$1" "$2"); shift ;;
       --custom) CUSTOM=$2; pass+=("$1" "$2"); shift ;;
+      --repo) repo=$2; pass+=("$1" "$2"); shift ;;
+      --agent) agent=$2; pass+=("$1" "$2"); shift ;;
+      --task) task=$2; pass+=("$1" "$2"); shift ;;
       -*) die "unknown option $1" ;;
       *) name=$1 ;;
     esac
@@ -689,6 +806,7 @@ cmd_new() {
   [ -z "$CUSTOM" ] || [ "$(wc -c <"$CUSTOM")" -le 64000 ] || die "the custom setup file $CUSTOM is over 64 KB. Let it download what it needs"
   need jq openssl ssh nc base64 tar gzip
   command -v "$ONECLI" >/dev/null 2>&1 || die "the onecli command is missing. See https://onecli.sh"
+  project_json "$name" "$repo" "$agent" "$task"
   if [ -n "$in_tab" ] && [ -z "$TAB_SID" ] && [ "$(host_tabs_probe)" = yes ]; then
     start_in_tab "$name" ${pass[@]+"${pass[@]}"}
     return
@@ -785,6 +903,8 @@ EOF
   fi
   # 6. The session's tab, on the Rex server here. The sandbox is kept when this fails: wake tries again.
   rsid=""
+  # Noted until the project's tab is open, so that a wake opens that one and not a plain shell.
+  [ "$tabs" = here ] && [ -n "$PROJECT" ] && : >"$STATE/sessions/$name.project"
   if [ "$tabs" = here ]; then
     hid=$(rex_host_id "$name" "$address")
     [ -n "$TAB_SID" ] && printf '  \342\200\246 your Rex connects to the sandbox (a few seconds)\n'
@@ -793,6 +913,7 @@ EOF
     elif rsid=$(rex_open_tab "$name" "$hid" "$TAB_SID" behind); then
       TAB_WID=${rsid#* } rsid=${rsid%% *}
       TAB_RSID=$rsid
+      rm -f "$STATE/sessions/$name.project"
       step "terminal open"
     else
       rsid=""
@@ -800,6 +921,7 @@ EOF
     fi
   fi
   N_OK=1
+  detached "$SELF" refresh "$name" </dev/null >/dev/null 2>&1 &
   if [ -n "$JSON" ]; then
     jq -cn --arg name "$name" --arg id "$id" --arg host "$name.rex-sandbox" --arg rsid "$rsid" --argjson ms "$(($(now_ms) - N_T0))" \
       '{name: $name, id: $id, host: $host, ms: $ms} + (if $rsid != "" then {session_id: $rsid} else {} end)'
@@ -827,6 +949,44 @@ cmd_list() {
   fi
 }
 
+# The steps of a wake, for the notes in the sandbox's tabs (cmd_asleep), whoever wakes it: a line "<ms> <step>"
+# as each begins, in sessions/<name>.waking. "end" is for a wake that failed: the notes then ask again.
+WAKE_NAME=""
+wake_step() { # boat|vault|rex|end
+  local f=$STATE/sessions/$WAKE_NAME.waking
+  [ -n "$WAKE_NAME" ] || return 0
+  case "$1" in
+    end) rm -f "$f" ;;
+    boat) echo "$(now_ms) boat" >"$f" ;;
+    *) echo "$(now_ms) $1" >>"$f" ;;
+  esac
+}
+
+# Bring the scripts that stay in a sandbox up to date: the watcher, activity.sh, which knows more reasons to stay
+# awake, and remember.sh, which notes what is open in the terminals and opens it again. Run after new and after every wake, beside what you wait for, so an older
+# sandbox gets them too. They are not in the first command, which has to stay small (pack_files).
+cmd_refresh() { # name
+  local dir pack
+  have_session "$1"
+  dir=$(mktemp -d "${TMPDIR:-/tmp}/rex-sandbox.XXXXXX")
+  # shellcheck disable=SC2064
+  trap "rm -rf '$dir'" EXIT
+  lean "$ROOT/sandbox/remember.sh" >"$dir/remember.sh" && lean "$ROOT/sandbox/activity.sh" >"$dir/activity.sh" && lean "$ROOT/sandbox/rex-sandbox-watch" >"$dir/rex-sandbox-watch" || return 1
+  pack=$(cd "$dir" && COPYFILE_DISABLE=1 tar --format ustar -cf - remember.sh activity.sh rex-sandbox-watch | gzip -9 | base64 | tr -d '\n')
+  # shellcheck disable=SC2016 # it is the sandbox that expands it
+  provider_run "$(field "$1" id)" 60 'C=$HOME/.config/rex-sandbox; d=$(mktemp -d); W=/usr/local/bin/rex-sandbox-watch
+base64 -d | tar -xzf - -C $d || exit 1
+cmp -s $d/remember.sh $C/remember.sh || mv $d/remember.sh $C/remember.sh
+bash $C/remember.sh hook
+# The setup of a new sandbox may still be putting the watcher there.
+for i in $(seq 100); do [ ! -f $C/setup-ok ] || break; sleep 0.2; done
+new=""
+cmp -s $d/activity.sh $C/activity.sh || { mv $d/activity.sh $C/activity.sh; new=1; }
+[ -z "$new" ] && cmp -s $d/rex-sandbox-watch $W || { sudo -n install -m 755 $d/rex-sandbox-watch $W && sudo -n systemctl restart rex-sandbox-watch; }
+bash $C/remember.sh save
+rm -rf $d' "$pack"
+}
+
 cmd_wake() {
   local name="" t0 id sid state host port was i tmp why renewed=false wpid="" ipid visited="" after=0 tabs tpid hid address rsid="" here=""
   for a in "$@"; do case "$a" in --json) JSON=1 ;; --into-tab) here=1 ;; *) name=$a ;; esac; done
@@ -837,7 +997,9 @@ cmd_wake() {
   sid=$(field "$name" onecli_session)
   tmp=$(mktemp -d "${TMPDIR:-/tmp}/rex-sandbox.XXXXXX")
   # shellcheck disable=SC2064
-  trap "rm -rf '$tmp'" EXIT
+  trap "rm -rf '$tmp'; wake_step end" EXIT
+  WAKE_NAME=$name
+  wake_step boat
   # One visit to the sandbox, every time, so that wake repairs a session whatever happened to it. After a
   # long sleep the sandbox is on another machine, with another address and another host key.
   # The visit is tried at once, beside the question where the sandbox is and beside the wake call itself. An
@@ -895,6 +1057,7 @@ EOF
     done
     [ "$state" = awake ] || die "$name is still waking. Try again in a moment"
   fi
+  wake_step vault
   # One Rex session, one vault session. When the old one is over (this sandbox closed it with its Rex
   # session, or it was ended in the OneCLI account), the sandbox gets a new one.
   wait "$tpid"
@@ -914,6 +1077,7 @@ EOF
   write_ssh_entry "$name" "$id"
   write_session "$name" "$id" "$sid" "$host" "$port"
   rm -f "$STATE/sessions/$name.refused"
+  wake_step rex
   # The session's tab on the Rex server here: the one it has, or a new one when its last tab was closed. A tab
   # that waited for the sandbox comes back by itself, about a second after this in our tests.
   if [ "$tabs" = here ]; then
@@ -928,10 +1092,16 @@ EOF
     elif [ -n "$here" ] && [ -n "${REX_BLOCK:-}" ]; then
       rex_tab_here "$hid" || die "$name is awake, but its terminal did not open here"
     else
-      rsid=$(rex_open_tab "$name" "$hid") || rsid=""
+      # The project's tab that "new" could not open. What it runs is in the sandbox already (project.json), and
+      # starts once however many tabs run it (sandbox/project.sh), so the note stays until a tab is open.
+      [ -f "$STATE/sessions/$name.project" ] && PROJECT=waiting
+      if rsid=$(rex_open_tab "$name" "$hid"); then rm -f "$STATE/sessions/$name.project"; else rsid=""; fi
     fi
     "$SELF" tabs --start
   fi
+  WAKE_NAME=""
+  # In a session of its own: a tab that ran this may close now.
+  detached "$SELF" refresh "$name" </dev/null >/dev/null 2>&1 &
   if [ -n "$JSON" ]; then
     jq -cn --arg name "$name" --arg id "$id" --arg was "$was" --arg host "$name.rex-sandbox" --arg rsid "$rsid" \
       --argjson renewed "$renewed" --argjson ms "$(($(now_ms) - t0))" \
@@ -999,11 +1169,100 @@ cmd_delete() {
   why=$(provider_delete "$id") || say "the sandbox $id could not be deleted (${why:-the provider refused}). Check your provider"
   use_rex && rex_forget_tabs "$name"
   use_rex && "$REX" hosts remove "$name" >/dev/null 2>&1
-  rm -f "$(session_file "$name")" "$STATE/sessions/$name.refused" "$STATE/ssh.d/$name.conf" "$STATE/known_hosts.d/$name"
+  rm -f "$(session_file "$name")" "$STATE/sessions/$name.refused" "$STATE/sessions/$name.waking" "$STATE/sessions/$name".*.asleep "$STATE/sessions/$name".*.programs "$STATE/sessions/$name.project" "$STATE/ssh.d/$name.conf" "$STATE/known_hosts.d/$name"
   echo "$name is deleted"
 }
 
 # --------------------------------------------------------------------------------------------------- tabs
+
+# The note that "tabs" puts in the place of a terminal whose sandbox fell asleep, on this computer. Enter wakes
+# the sandbox. "tabs" then gives the terminal its place back and closes this. When none of them is left,
+# a new terminal in the sandbox takes this one's place.
+cmd_asleep() { # name [program]
+  # Rex gives a tab the icon of the program in front, which it knows by the name it was started under. So the note
+  # runs under the name of what was open in this terminal. It has to be a job of its own, and no shell: Rex would
+  # see the "login" around it, or show a shell as one.
+  if [ -n "${2:-}" ] && command -v perl >/dev/null 2>&1; then
+    set -m
+    (exec -a "$2" perl -e '$SIG{$_} = "IGNORE" for qw(INT TSTP); system(@ARGV); exit($? >> 8)' "$SELF" asleep "$1")
+    exit
+  fi
+  local name=$1 key hid why="" view out
+  have_session "$name"
+  out=$(mktemp "${TMPDIR:-/tmp}/rex-sandbox.XXXXXX")
+  trap 'kill "$view" 2>/dev/null; rm -f "$out"; printf "\033[?25h"' EXIT
+  while :; do
+    asleep_note "$name" "$why"
+    # Whoever wakes it, here or from another tab or the palette: the steps show in every tab of it.
+    (while :; do
+      wake_view "$name" && asleep_note "$name" "$why"
+      sleep 0.5
+    done) &
+    view=$!
+    # What was typed before Enter, into a tab that looked like a terminal, is not for anyone.
+    IFS= read -rs key || exit 0
+    hid=$("$REX" api call hosts.list 2>/dev/null | jq -r --arg l "$name" '[.hosts[]? | select(.label == $l) | .id][0] // empty')
+    # In a session of its own: this note closes as soon as its terminal is back, and the wake has more to do then.
+    if [ -n "$hid" ] && "$REX" block ls -s "${REX_BLOCK:-}" --json 2>/dev/null | jq -e --arg h "$hid" 'any(.blocks[]?; .host == $h)' >/dev/null; then
+      # The tab ends when "tabs" sees the others come back. Should it not, it ends by itself.
+      at_once detached "$SELF" wake "$name" </dev/null 2>"$out" >/dev/null && { sleep 45; exit 0; }
+    else
+      at_once detached "$SELF" wake "$name" --into-tab </dev/null 2>"$out" >/dev/null && exit 0
+    fi
+    why=$(cat "$out")
+    kill "$view" 2>/dev/null
+    wait "$view" 2>/dev/null
+    why=$(printf '%s' "$why" | tail -1 | sed 's/^rex-sandbox: //')
+    why=${why:-It did not wake. Try again in a moment}
+  done
+}
+
+asleep_note() { # name why
+  printf '\033]0;%s is asleep\007\033[H\033[2J\033[3J\033[?25l' "$1"
+  printf '\n\n   \033[1m%s is asleep\033[0m\n\n' "$1"
+  printf '   Nothing is running in it. Your files are saved.\n\n'
+  [ -z "$2" ] || printf '   \033[31m%s\033[0m\n\n' "$2"
+  printf '   \033[1mEnter\033[0m  wake it and go back to where you were\n'
+}
+
+# The steps of the wake that is under way, as they happen (wake_step). Returns 1 at once when there is none, and
+# 0 when it failed or took over four minutes.
+wake_view() { # name
+  local f=$STATE/sessions/$1.waking now at step i=0 first="" keys starts n k mark took label hint spin
+  spin=('\0342\0240\0213' '\0342\0240\0231' '\0342\0240\0271' '\0342\0240\0270' '\0342\0240\0274' '\0342\0240\0264' '\0342\0240\0246' '\0342\0240\0247' '\0342\0240\0207' '\0342\0240\0217')
+  while now=$(now_ms); do
+    keys=() starts=()
+    while read -r at step; do keys+=("$step") starts+=("$at"); done 2>/dev/null <"$f"
+    n=${#keys[@]}
+    [ "$n" -gt 0 ] && [ $((now - starts[0])) -lt 240000 ] || { [ -n "$first" ]; return; }
+    [ -n "$first" ] || printf '\033]0;Waking %s\007\033[2J\033[3J\033[?25l' "$1"
+    first=1
+    printf '\033[H\n\n   \033[1mWaking %s\033[0m  \033[2m%d s\033[0m\033[K\n\n' "$1" $(((now - starts[0]) / 1000))
+    for k in 0 1 2; do
+      case $k in
+        0) label="Boat starts the sandbox" hint="" ;;
+        1) label="The vault connects" ;;
+        # Rex tries a host it lost again by a clock of its own. Nothing asked of it makes it try sooner.
+        2) label="Rex reconnects your terminals" hint=" (up to 30 s)" ;;
+      esac
+      if [ $((k + 1)) -lt "$n" ]; then
+        took=$((starts[k + 1] - starts[k]))
+        printf '   \033[32m\342\234\223\033[0m %-32s \033[2m%d.%d s\033[0m\033[K\n' "$label" $((took / 1000)) $((took % 1000 / 100))
+      elif [ $((k + 1)) = "$n" ]; then
+        mark=${spin[i % 10]}
+        took=$((now - starts[k]))
+        # Seen after almost three hours asleep: 65 seconds, on a machine that Boat had to start first.
+        [ "$k" != 0 ] || [ "$took" -lt 15000 ] || hint=" (after a long sleep this can take over a minute)"
+        printf '   \033[36m%b\033[0m %-32s \033[2m%d.%d s%s\033[0m\033[K\n' "$mark" "$label" $((took / 1000)) $((took % 1000 / 100)) "$hint"
+      else
+        printf '   \033[2m\302\267 %s\033[0m\033[K\n' "$label"
+      fi
+    done
+    printf '\n   \033[2mYour tabs, folders and agent conversations come back here.\033[0m\033[K\n'
+    i=$((i + 1))
+    sleep 0.1
+  done
+}
 
 # Every terminal opened in a sandbox's Rex session runs in that sandbox (bin/rex-sandbox-tabs.lua, which
 # rex do runs and keeps running). A tab made without a host, such as one from the app's New Tab, would run on
@@ -1012,7 +1271,13 @@ cmd_delete() {
 # Session and wake do too. With a Rex older than 1.1 there are no such tabs, and nothing runs. One per server:
 # the one that runs holds a lock on a file for as long as it runs (perl's flock, kept open across exec, and
 # let go by the system when it ends, so a crash leaves nothing to clean up).
-tabs_lockfile() { echo "$STATE/tabs.$(printf '%s' "${REX_SERVER:-default}" | cksum | cut -d' ' -f1).lock"; }
+# The server is known by the address it gives itself: a command that Rex starts has it in REX_SERVER and one from
+# your shell does not, and two that run for one server would do everything twice.
+tabs_lockfile() {
+  local at
+  at=$("$REX" --autostart=false whoami --json 2>/dev/null | jq -r '.endpoint // empty' 2>/dev/null)
+  echo "$STATE/tabs.$(printf '%s' "${at:-${REX_SERVER:-default}}" | cksum | cut -d' ' -f1).lock"
+}
 tabs_running() {
   perl -MFcntl=:flock -e 'open(my $f, ">>", shift) or exit 1; exit(flock($f, LOCK_EX | LOCK_NB) ? 1 : 0)' "$(tabs_lockfile)"
 }
@@ -1027,20 +1292,20 @@ cmd_tabs() {
       ;;
     --locked) ;;
     *)
+      # Started as Rex loads its config, the server may not answer yet.
+      for i in $(seq 1 60); do
+        "$REX" --autostart=false api call session.list >/dev/null 2>&1 && break
+        [ "$i" = 60 ] && die "no Rex server answers"
+        sleep 1
+      done
       exec perl -MFcntl=:flock -e '$^F = 255; open(my $f, ">>", shift) or exit 1;
         flock($f, LOCK_EX | LOCK_NB) or do { print STDERR "rex-sandbox: it already runs for this Rex server\n"; exit 0 };
         exec @ARGV or exit 127' "$(tabs_lockfile)" "$SELF" tabs --locked
       ;;
   esac
-  # Started as Rex loads its config, the server may not answer yet.
-  for i in $(seq 1 60); do
-    "$REX" --autostart=false api call session.list >/dev/null 2>&1 && break
-    [ "$i" = 60 ] && die "no Rex server answers"
-    sleep 1
-  done
   [ "$(host_tabs_probe)" = yes ] || { say "this Rex has no tabs on other hosts (Rex 1.1 or later has them)"; return 0; }
   # The settings given to this command as variables go to the terminals it opens on this computer.
-  exec "$REX" --autostart=false "do" --all --timeout 15s "$ROOT/bin/rex-sandbox-tabs.lua" "state=$STATE" "self=$SELF" \
+  exec "$REX" --autostart=false "do" --all --timeout 15s "$ROOT/bin/rex-sandbox-tabs.lua" "state=$STATE" "self=$SELF" "icon=$ICON" \
     "env=$(jq -cn '$ENV | with_entries(select(.key | test("^REX_SANDBOX_[A-Z_]+$")) | select(.key | startswith("REX_SANDBOX_TAB_") | not))')"
 }
 
@@ -1093,7 +1358,7 @@ EOF
   # Carry the bytes, with a small relay of our own (bin/rex-sandbox-relay) and not with nc, for one reason:
   # the relay sends every small packet at once, and nc cannot be told to. A computer with no perl uses nc.
   if command -v perl >/dev/null 2>&1 && [ -f "$ROOT/bin/rex-sandbox-relay" ]; then
-    exec perl "$ROOT/bin/rex-sandbox-relay" "$host" "$port"
+    exec perl "$ROOT/bin/rex-sandbox-relay" "$host" "$port" "$SELF" state "$name"
   fi
   exec nc "$host" "$port"
 }
@@ -1169,7 +1434,10 @@ case "$cmd" in
   connect) cmd_connect "$@" ;;
   state) have_session "${1:-}" && provider_info "$(field "$1" id)" | cut -d' ' -f1 ;;
   tabs) cmd_tabs "$@" ;;
+  projects) cmd_projects "$@" ;;
+  asleep) cmd_asleep "$@" ;;
+  refresh) cmd_refresh "$@" ;;
   doctor) cmd_doctor "$@" ;;
-  help | -h | --help) sed -n '2,15p' "$SELF" | sed 's/^# \{0,1\}//' ;;
+  help | -h | --help) sed -n '2,20p' "$SELF" | sed 's/^# \{0,1\}//' ;;
   *) die "unknown command $cmd. Try: rex-sandbox help" ;;
 esac

@@ -16,8 +16,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
-      BASH_FILES: bin/rex-sandbox examples/custom.sh providers/boat.sh sandbox/rex-sandbox-watch sandbox/setup.sh
-      SH_FILES: install.sh test/check.sh test/failed.sh test/install.sh test/pack.sh test/relay.sh
+      BASH_FILES: bin/rex-sandbox examples/custom.sh providers/boat.sh sandbox/activity.sh sandbox/project.sh sandbox/remember.sh sandbox/rex-sandbox-watch sandbox/setup.sh
+      SH_FILES: install.sh test/check.sh test/failed.sh test/install.sh test/pack.sh test/relay.sh test/icon.sh test/project.sh test/asleep.sh test/awake.sh
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -78,3 +78,15 @@ jobs:
 
       - name: A sandbox that is not made, with pretend commands
         run: sh test/failed.sh
+
+      - name: The mark before a sandbox's session name, and finding the session by its sandbox's name
+        run: sh test/icon.sh
+
+      - name: A session that opens in a project, with a pretend sandbox
+        run: sh test/project.sh
+
+      - name: A sandbox that falls asleep, its tab and its agent, with a pretend Rex
+        run: sh test/asleep.sh
+
+      - name: What keeps a sandbox awake, with a pretend network
+        run: sh test/awake.sh
