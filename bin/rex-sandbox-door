@@ -9,8 +9,10 @@
 # opens on its keys and a pipe carries sealed calls to the sandbox, and the dinosaur runs over to it.
 # When the sandbox's tab is open its screen grows into a terminal and this ends with 0, so the tab can give
 # way to the sandbox's. Anything else: the vault shuts and the sandbox comes down while the command removes
-# what it made, the screen says why, and Enter ends this with 1. Ctrl-C and closing the tab stop the command,
-# which then removes what it made.
+# what it made, the screen says why, and it waits for a key: Enter ends this with 3 (try again), Q with 1 (close
+# the session), and B opens Boat's billing page when the reason names it. After ten minutes with no key it ends
+# with 1. Ctrl-C and closing the tab stop the command, which then removes what it made. Once the command is over,
+# Ctrl-C ends this with 1.
 #
 # It draws the way any terminal can: colored cells, and the upper half block (U+2580) with a foreground and
 # a background color for two square pixels per cell. Each frame sends only the cells that changed.
@@ -53,8 +55,9 @@ sub restore {
 }
 END { restore() }
 
-my ($stop_t, $winch, $keys_eof) = (undef, 1, !$TTY);
-$SIG{INT} = sub { stop_work(); $stop_t //= -1 };    # Ctrl-C: the command stops and removes what it made
+my ($stop_t, $winch, $keys_eof, $quit) = (undef, 1, !$TTY);
+# Ctrl-C: the command stops and removes what it made. Once it is over, Ctrl-C closes the session, as Q does.
+$SIG{INT} = sub { $quit = 1 if !$alive; stop_work(); $stop_t //= -1 };
 $SIG{HUP} = $SIG{TERM} = sub { stop_work(); POSIX::_exit(129) };    # the tab is closed
 $SIG{WINCH} = sub { $winch = 1 };
 $SIG{PIPE} = 'IGNORE';
@@ -224,6 +227,18 @@ sub read_log {
   }
 }
 sub slurp { open(my $f, '<', $_[0]) or return undef; local $/; my $s = <$f>; close $f; chomp $s if defined $s; $s }
+# Boat's billing page, when the reason names it and this computer has a way to open it.
+my $OPENER = $^O eq 'darwin' ? 'open' : 'xdg-open';
+my $can_open = grep { -x "$_/$OPENER" } split /:/, $ENV{PATH} // '';
+sub billing_url { $can_open && defined $why && $why =~ m{(https://boat\.dev/[\w/?=&%.-]*billing[\w/?=&%.-]*)}a ? $1 : undef }
+sub open_url {
+  my ($url) = @_;
+  my $p = fork();
+  return if !defined $p || $p;
+  open($_, '+<', '/dev/null') for *STDIN, *STDOUT, *STDERR;
+  setsid();
+  exec($OPENER, $url) or POSIX::_exit(127);
+}
 sub wrap {
   my ($s, $w) = @_;
   my (@out, $cur);
@@ -591,7 +606,7 @@ sub frame {
     if ($failed) {
       push @say, [$FG, ''];
       push @say, [$DIM2, 'Nothing was left behind.'] unless grep { /could not/ } @clean;
-      push @say, [$FG, 'Press Enter to close this session.'];
+      push @say, [$FG, 'Enter: try again' . (billing_url() ? ' | B: billing' : '') . ' | Q: close'];
     } else {
       push @say, [$YELLOW, 'Removing what was made' . ('.' x (floor($t * 3) % 4))];
     }
@@ -702,10 +717,33 @@ sub flush {
   }
 }
 
+# ----------------------------------------------------------------------------------------------- keys
+# An arrow or a function key sends several characters, the first of them ESC: the down arrow is ESC [ B, F2
+# is ESC O Q, and Alt puts one more ESC in front. They can come in more than one read (a slow line), so where
+# such a key stands is kept from one read to the next: its B is not the B that opens billing, and its Q is
+# not the Q that closes the session. A key that is not finished within a second is over. The plain steps
+# read keys the same way (skip_key in bin/rex-sandbox).
+my ($in_key, $key_t) = (0, 0);
+sub keys_in { # what one read brought, when -> the keys in it that stand alone, in lower case, Enter as "\r"
+  my ($read, $now) = @_;
+  $in_key = 0 if $now - $key_t > 1;
+  my @keys;
+  for my $c (split //, $read) {
+    if ($c eq "\e") { $in_key = 1 }
+    elsif ($in_key == 1) { $in_key = $c =~ /[\[O]/ ? 2 : 0 }    # ESC [ and ESC O go on. ESC x is Alt-x, and over
+    elsif ($in_key == 2) { $in_key = 0 if $c !~ /[0-9;]/ }      # numbers, then the one character that ends it
+    else { push @keys, $c =~ /[\r\n]/ ? "\r" : lc $c }
+  }
+  $key_t = $now if $in_key;
+  return @keys;
+}
+
 # ----------------------------------------------------------------------------------------------- the loop
 syswrite(STDOUT, "\e]0;Starting $NAME\a\e[?25l\e[?7l");
 my $t0 = time;
 my $last = $t0;
+# How long it waits for a key once the command is over: ten minutes. The tests ask for seconds.
+my $WAIT = ($ENV{REX_SANDBOX_TAB_WAIT} // '') =~ /^[1-9][0-9]*$/ ? $ENV{REX_SANDBOX_TAB_WAIT} : 600;
 my $waited;
 while (1) {
   my $now = time;
@@ -724,13 +762,15 @@ while (1) {
     $why = slurp($WHY);
     $why = undef if defined $why && !length $why;
     $L{"seen$_"} //= $t for 0 .. $#done_at;
+    syswrite(STDOUT, "\e]0;Failed: $NAME\a") if defined $result && $result eq 'failed';
   }
   frame($t, $dt);
   flush();
+  if ($quit) { restore(); exit 1 }
   if (defined $result && $result eq 'tab' && $t - $end_t > 1.2) { restore(); exit 0 }
   $waited = $t if defined $result && $result ne 'tab' && !defined $waited;
-  exit 1 if defined $waited && $t - $waited > 600;
-  # Wait for the next frame, or for a key: Enter closes the session once it is over.
+  exit 1 if defined $waited && $t - $waited > $WAIT;
+  # Wait for the next frame, or for a key, once it is over.
   my $timeout = 0.05 - (time - $now);
   $timeout = 0.005 if $timeout < 0.005;
   if (!$keys_eof) {
@@ -739,7 +779,19 @@ while (1) {
     if (select(my $rout = $rin, undef, undef, $timeout) > 0) {
       my $n = sysread(STDIN, my $k, 64);
       if (!$n) { $keys_eof = 1 if defined $n }
-      elsif (defined $waited && $k =~ /[\r\n]/) { restore(); exit 1 }
+      else {
+        # Read while the command still runs too: a key may begin before its end and finish after it.
+        my @keys = keys_in($k, time);
+        if (defined $waited) {
+          $waited = $t;    # the wait is for no key at all: any key starts it again
+          my $failed = $result ne 'ready';
+          for my $key (@keys) {
+            if ($key eq "\r") { restore(); exit($failed ? 3 : 1) }
+            if ($key eq 'q') { restore(); exit 1 }
+            if ($key eq 'b' && $failed && (my $url = billing_url())) { open_url($url) }
+          }
+        }
+      }
     }
   } else {
     select(undef, undef, undef, $timeout);

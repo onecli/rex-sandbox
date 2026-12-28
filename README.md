@@ -154,8 +154,10 @@ itself: `REX_SANDBOX_LOADER=blocks` draws it coarser, with half blocks that ever
 `REX_SANDBOX_LOADER=plain` shows the steps as lines instead.
 
 Ctrl-C in that tab, or closing it, stops the making and removes what was made so far. When something fails,
-the bolts lock again and the tab says what failed, what was removed, and that nothing was left behind, and
-closes the session when you press Enter. The making runs in a process of its own, so closing the tab cannot
+the bolts lock again, the tab is renamed "Failed: api-fix", and it says what failed and what was removed.
+Enter then tries again with the same name and options, and Q or Ctrl-C closes the session. When Boat's reason
+names its billing page, B opens it in your browser. Nothing is tried again by itself, and after ten minutes
+with no key the session closes. The making runs in a process of its own, so closing the tab cannot
 cut the removal short.
 
 Rex 1.1 is a preview today (1.1.0-preview.4, 23 December 2026), and the Rex app 1.0.2 brings a 1.0.1
@@ -352,8 +354,9 @@ sequenceDiagram
   access, no secrets and no agent logins. It passes one thing: Boat's own sign-in for that sandbox. We tried
   that sign-in from inside a session: it listed its own sandbox only, could extend and stop it, and was
   refused when it tried to read, run a command in, stop or delete another sandbox, make a sandbox, make an
-  API key or make an environment. The watcher needs it to stop the sandbox. To use an environment of your
-  own instead, set `BOAT_ENVIRONMENT`.
+  API key or make an environment. The watcher needs it to stop the sandbox. When Boat no longer knows the
+  environment, as after a switch to another Boat account or organization, `new` makes it again there and says so. To use
+  an environment of your own instead, set `BOAT_ENVIRONMENT`. That one is never made for you.
 - **ssh checks the host key.** Each sandbox's host key is read through Boat's API, not on first connect, and
   ssh is strict about it. When a sandbox comes back at a new address after a long sleep, the address and key
   are looked up again.
@@ -599,6 +602,7 @@ sh test/check.sh                                                     # the plugi
 sh test/install.sh                                                   # the installer, in pretend home folders
 sh test/relay.sh                                                     # the relay, against a service on this computer
 sh test/pack.sh                                                      # the first command: what is sent, and its size
+sh test/failed.sh                                                    # a sandbox that is not made: the environment, try again, close
 sh test/icon.sh                                                      # the mark before a session's name, and finding the session under any mark
 rex do test/smoke.lua plugin=$PWD/rex_sandbox.lua action=sessions    # one action, prompts answered by arguments
 shellcheck -S warning bin/rex-sandbox examples/custom.sh install.sh providers/*.sh sandbox/setup.sh sandbox/rex-sandbox-watch test/*.sh

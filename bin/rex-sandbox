@@ -577,6 +577,15 @@ start_in_tab() { # name [options of new...]
   else echo "$name is being made in the Rex session $name"; fi
 }
 
+# What the app's sidebar calls New Session's tab. Rex sets REX_BLOCK in its terminals.
+N_TAB_NAME=""
+tab_label() {
+  [ -n "$TAB_SID" ] && [ -n "${REX_BLOCK:-}" ] || return 0
+  "$REX" api call session.set_block_label \
+    "$(jq -cn --arg s "$TAB_SID" --arg b "$REX_BLOCK" --arg l "$1" '{session_id: $s, block_id: $b, label: $l}')" >/dev/null 2>&1
+  return 0
+}
+
 # The end of the work of such a tab (tab_view runs it): tell the tab how it ended. When the tab is gone (it
 # was closed), close its session too, so that no session without a sandbox is left in the app, or, when the
 # sandbox's tab is open behind it, bring that tab forward.
@@ -585,6 +594,7 @@ tab_end() {
   local r=failed
   [ -n "$N_OK" ] && r=ready
   [ -n "$N_OK" ] && [ -n "$TAB_RSID" ] && r="tab $TAB_WID"
+  [ "$r" = failed ] && tab_label "Failed: $N_TAB_NAME"
   [ -n "${REX_SANDBOX_TAB_STATUS:-}" ] && echo "$r" >"$REX_SANDBOX_TAB_STATUS"
   if ! kill -0 "${REX_SANDBOX_TAB_VIEWER:-0}" 2>/dev/null; then
     case "$r" in
@@ -616,11 +626,41 @@ tab_forward() {
 # The tab of start_in_tab. The work runs in a session of its own: closing the tab stops the work, which then
 # removes what it made, and Ctrl-C stops it too. With perl it shows a vault door with a bolt per step
 # (bin/rex-sandbox-door), else the steps as lines (REX_SANDBOX_LOADER=plain asks for those, and blocks for the
-# scene in coarser pixels). Done: the
-# sandbox's tab, open behind this one, comes forward, and this tab ends, so Rex closes it. Anything else: say
-# so, wait for Enter, and close the session.
+# scene in coarser pixels). Done: the sandbox's tab, open behind this one, comes forward, and this tab ends, so
+# Rex closes it. When it fails: say why, then Enter tries again with the same name and options, and Q, Ctrl-C or
+# ten minutes with no key close the session. Nothing is tried again without a key: each try counts against the
+# limits of the Boat plan.
 tab_view() { # name [options of new...]
-  local name=$1 dir log st wpid tpid r
+  while tab_try "$@"; do tab_label "Starting $1"; done
+  "$REX" kill "$TAB_SID" >/dev/null 2>&1
+  exit 0
+}
+
+# Boat's billing page, when the reason for a failure names it.
+billing_url() { printf '%s' "$1" | grep -oE 'https://boat\.dev/[A-Za-z0-9/?=&%._-]*billing[A-Za-z0-9/?=&%._-]*' | head -1; }
+
+# The rest of a key that sends several characters, read after its first one, ESC: the down arrow is ESC [ B,
+# F2 is ESC O Q, and Alt puts one more ESC in front. Taken one by one, that B would open billing and that Q
+# would close the session. Each character has a second to come (a slow line), then the key is over. The door
+# reads keys the same way (keys_in in bin/rex-sandbox-door).
+skip_key() {
+  local c at=1
+  while IFS= read -r -s -n 1 -t 1 c; do
+    case "$at$c" in
+      ?$'\033') at=1 ;;         # one more ESC: the key begins again
+      "1[" | 1O) at=2 ;;        # ESC [ and ESC O go on. ESC x is Alt-x, and over
+      2[0-9] | "2;") ;;         # numbers, then the one character that ends it
+      *) return 0 ;;
+    esac
+  done
+  return 0
+}
+
+# One try, in this tab. 0: try again. 1: close the session. When the sandbox's tab is open it does not return.
+tab_try() { # name [options of new...]
+  local name=$1 dir log st wpid tpid r rc why url key opener=xdg-open secs=600
+  # How long the tab waits for a key once the work is over: ten minutes. The tests ask for seconds.
+  case "${REX_SANDBOX_TAB_WAIT:-}" in "" | 0* | *[!0-9]*) ;; *) secs=$REX_SANDBOX_TAB_WAIT ;; esac
   shift
   dir=$(mktemp -d "${TMPDIR:-/tmp}/rex-sandbox-tab.XXXXXX")
   log=$dir/log st=$dir/status
@@ -631,11 +671,12 @@ tab_view() { # name [options of new...]
     trap 'exit 129' HUP TERM
     REX_SANDBOX_TAB_STATUS=$st REX_SANDBOX_TAB_VIEWER=$$ REX_SANDBOX_LOADER="${REX_SANDBOX_LOADER:-door}" perl "$ROOT/bin/rex-sandbox-door" "$name" "$dir" \
       "$SELF" new "$name" "$@" --tab-of "$TAB_SID"
+    rc=$?
     r=$(cat "$st" 2>/dev/null)
     rm -rf "$dir"
     case "$r" in tab*) tab_forward "${r#tab }"; exit 0 ;; esac
-    "$REX" kill "$TAB_SID" >/dev/null 2>&1
-    exit 0
+    [ "$rc" = 3 ]
+    return
   fi
   printf '\033]0;Starting %s\007\033[H\033[2J\033[3J' "$name"
   printf 'Starting %s: a sandbox at Boat, with your OneCLI vault.\n' "$name"
@@ -651,17 +692,33 @@ tab_view() { # name [options of new...]
   sleep 0.2
   kill "$tpid" 2>/dev/null
   r=$(cat "$st" 2>/dev/null)
+  why=$(cat "$dir/why" 2>/dev/null)
   rm -rf "$dir"
   case "$r" in tab*) tab_forward "${r#tab }"; exit 0 ;; esac
+  # The work is over: its process id may be another program's by now.
+  trap 'exit 129' HUP TERM
+  trap '"$REX" kill "$TAB_SID" >/dev/null 2>&1; exit 0' INT
   if [ "$r" = ready ]; then
     printf '\nThe sandbox %s is ready, but its terminal did not open here. Open it from Sandbox: Sessions.\n' "$name"
   else
-    printf '\n%s was not made, and nothing was left behind.\n' "$name"
+    printf '\033]0;Failed: %s\007\n%s was not made.\n' "$name" "$name"
+    url=$(billing_url "$why")
+    [ "$(uname -s)" = Darwin ] && opener=open
+    command -v "$opener" >/dev/null 2>&1 || url=""
+    printf 'Enter: try again%s | Q: close' "${url:+ | B: open Boat billing}"
+    while IFS= read -r -s -n 1 -t "$secs" key; do
+      case "$key" in
+        "") printf '\n'; return 0 ;;
+        [qQ]) return 1 ;;
+        [bB]) [ -z "$url" ] || detached "$opener" "$url" >/dev/null 2>&1 </dev/null & ;;
+        $'\033') skip_key ;;
+      esac
+    done
+    return 1
   fi
   printf 'Press Enter to close this session.'
-  read -r -t 600 _
-  "$REX" kill "$TAB_SID" >/dev/null 2>&1
-  exit 0
+  read -r -t "$secs" _
+  return 1
 }
 
 new_exit() { undo_new; tab_end; }
@@ -736,6 +793,7 @@ cmd_new() {
   if [ -n "$TAB_SID" ] && [ -z "${REX_SANDBOX_TAB_STATUS:-}" ]; then
     tab_view "$name" ${pass[@]+"${pass[@]}"}
   fi
+  N_TAB_NAME=$name
   if [ -n "$TAB_SID" ]; then
     trap new_exit EXIT
     trap 'exit 130' INT TERM HUP

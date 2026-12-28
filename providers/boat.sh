@@ -81,12 +81,30 @@ provider_check() {
 }
 
 provider_create() {
-  local name=$1 idfile=$2 line ev id environment
+  local name=$1 idfile=$2 environment
   environment=$(_boat_environment 2>"$idfile.err") || return 0
   local args=(--environment "$environment" --type "${REX_SANDBOX_SIZE:-small}" --name "rex-sandbox-$name"
     --label rex-sandbox=1 --ttl "${REX_SANDBOX_TTL:-1800}" --json)
   [ -n "${REX_SANDBOX_IMAGE:-}" ] && args+=(--from "$REX_SANDBOX_IMAGE")
-  boat new "${args[@]}" 2>"$idfile.err" | while IFS= read -r line; do
+  _boat_new "$idfile" "${args[@]}"
+  # The note that rex-sandbox's own environment was made says nothing about the Boat account or organization
+  # it was made in, and the environment can be deleted. When Boat does not know it: make it, and try once more.
+  if [ ! -s "$idfile" ] && [ -z "${REX_SANDBOX_BOAT_ENVIRONMENT:-}" ] &&
+    grep -qi 'no environment named' "$idfile.err" 2>/dev/null; then
+    rm -f "$STATE/boat-environment"
+    _boat_environment >/dev/null 2>"$idfile.err" || return 0
+    # Said, because it can also mean that you are in another account than you think.
+    say "made the environment $BOAT_ENV_DEFAULT in the Boat account or organization you are in now"
+    _boat_new "$idfile" "${args[@]}"
+  fi
+  return 0
+}
+
+# One "boat new": the id goes to <idfile> as soon as it is known, a refusal to <idfile>.err.
+_boat_new() { # idfile [arguments of boat new...]
+  local idfile=$1 line ev id
+  shift
+  boat new "$@" 2>"$idfile.err" | while IFS= read -r line; do
     read -r ev id <<EOF
 $(printf '%s' "$line" | jq -r '"\(.event // "-") \(.id // "")"' 2>/dev/null)
 EOF
