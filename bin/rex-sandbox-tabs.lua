@@ -9,8 +9,8 @@
 -- the sandbox.
 --
 -- When a sandbox falls asleep, the Rex app shows its tabs as failed: their host cannot be reached. This script
--- then opens one more tab in that session, on your computer, which says that the sandbox is asleep and wakes
--- it when you press Enter ("rex-sandbox asleep <name>"). It closes that tab again once the sandbox is back.
+-- then covers each of them with a pane on your computer, in the same tab, which says that the sandbox is asleep
+-- and wakes it when you press Enter ("rex-sandbox asleep <name>"). The pane closes once the sandbox is back.
 -- Nothing here wakes a sandbox by itself. "rex-sandbox tabs" runs this script, with these arguments:
 --
 --   state=<rex-sandbox's folder>  self=<the rex-sandbox command>  env=<its REX_SANDBOX_* variables, as JSON>
@@ -150,46 +150,85 @@ local function sandbox_of(session_id)
   return name, host_id, list and list.blocks or {}
 end
 
--- Sessions that were told their sandbox is asleep. Told once per sleep: a tab you closed stays closed.
-local told = {}
+-- Tabs (windows) that were covered since their sandbox fell asleep, each with the pane that had the focus and
+-- the enlarged one. Covered once per sleep: a cover you closed stays closed.
+local covered = {}
 
--- A tab of this session lost its host. When the provider says the sandbox is asleep (and not only out of
--- reach, as when your own network is down), open the tab that says so, in front: every other tab there is dead.
-local function fell_asleep(session_id)
-  if told[session_id] then return end
+-- Cover the dead tabs of this session. The pane goes into the tab itself, enlarged over the terminal that lost
+-- its host, so the tab stays the one you know and the terminal under it can come back. Only when the provider
+-- says that the sandbox is asleep, and not just out of reach, as when your own network is down.
+local function cover(session_id)
   local name, host_id, blocks = sandbox_of(session_id)
   if not name then return end
-  local after
+  local dead, has = {}, {}
   for _, b in ipairs(blocks) do
-    if b.label == "Asleep " .. name then told[session_id] = true return end
-    if b.host == host_id and b.availability and b.availability.state == "unavailable" then after = b.block_id end
+    if b.window_id then
+      if b.label == "Asleep " .. name then has[b.window_id] = true end
+      if b.host == host_id and b.availability and b.availability.state == "unavailable" and not covered[b.window_id] then
+        dead[b.window_id] = b.block_id
+      end
+    end
   end
-  if not after or told[session_id] then return end
-  told[session_id] = true
+  for w in pairs(has) do dead[w] = nil end
+  if not next(dead) then return end
   local r = rex.exec({ SELF, "state", name }, { env = ENV, timeout = 10 })
-  if not (r and r.ok and r.stdout:match("^asleep")) then told[session_id] = nil return end
-  local res, err = rex.call("session.new_window", { session_id = session_id, focus = true, layout = { block = {
-    flavor = SHELL, label = "Asleep " .. name, options = { shell = "none", command = { SELF, "asleep", name }, env = ENV } } } })
-  if not res then
-    told[session_id] = nil
-    rex.log("warn", ("rex-sandbox: could not say that %s is asleep: %s"):format(name, tostring(err)))
+  if not (r and r.ok and r.stdout:match("^asleep")) then return end
+  local view = rex.call("session.view", { session_id = session_id }) or {}
+  for _, w in ipairs(view.windows or {}) do
+    local under = dead[w.window_id]
+    if under then
+      local res, err = rex.call("session.new_split", {
+        session_id = session_id, anchor_id = under, direction = "horizontal", side = "after", focus = false,
+        layout = { block = { flavor = SHELL, label = "Asleep " .. name,
+          options = { shell = "none", command = { SELF, "asleep", name }, env = ENV } } },
+      })
+      if res and res.block_ids then
+        covered[w.window_id] = { focus = w.focused_block_id, zoom = w.zoomed_block_id }
+        rex.call("session.zoom_block", { session_id = session_id, block_id = res.block_ids[1], zoom = true })
+      else
+        rex.log("warn", ("rex-sandbox: could not say that %s is asleep: %s"):format(name, tostring(err)))
+      end
+    end
+  end
+  -- Enlarging a pane brings its tab forward. You stay on the tab you were on.
+  if view.active_window_id then
+    rex.call("session.focus_window", { session_id = session_id, window_id = view.active_window_id })
   end
 end
 
--- A tab of this session has its host again: the tab that said it was asleep closes, and this one is in front.
+-- One at a time per session: its tabs lose their host together, and each says so.
+local busy, again = {}, {}
+local function fell_asleep(session_id)
+  if busy[session_id] then again[session_id] = true return end
+  busy[session_id] = true
+  repeat
+    again[session_id] = nil
+    local ok, err = pcall(cover, session_id)
+    if not ok then rex.log("warn", "rex-sandbox: " .. tostring(err)) end
+  until not again[session_id]
+  busy[session_id] = nil
+end
+
+-- A terminal has its host again: the cover of its tab closes, and the tab is as it was.
 local function came_back(session_id, block_id)
   local name, host_id, blocks = sandbox_of(session_id)
   if not name then return end
-  told[session_id] = nil
-  local back = false
+  local window
   for _, b in ipairs(blocks) do
-    if b.block_id == block_id and b.host == host_id then back = true end
+    if b.block_id == block_id and b.host == host_id then window = b.window_id end
   end
-  if not back then return end
+  if not window then return end
+  local before = covered[window] or {}
+  covered[window] = nil
   for _, b in ipairs(blocks) do
-    if b.label == "Asleep " .. name then
-      rex.call("session.focus_block", { session_id = session_id, block_id = block_id })
+    if b.window_id == window and b.label == "Asleep " .. name then
+      local view = rex.call("session.view", { session_id = session_id }) or {}
       rex.call("block.close", { session_id = session_id, block_id = b.block_id })
+      -- Only in the tab you are on: giving a pane the focus brings its tab forward.
+      if view.active_window_id == window then
+        if before.zoom then rex.call("session.zoom_block", { session_id = session_id, block_id = before.zoom, zoom = true })
+        else rex.call("session.focus_block", { session_id = session_id, block_id = before.focus or block_id }) end
+      end
     end
   end
 end

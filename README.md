@@ -205,15 +205,16 @@ is empty. A sandbox that fell asleep by itself and that you come back to an hour
 second way.
 
 A connection never wakes a sandbox by accident: ssh to a sleeping session is refused in a quarter of a second
-with `api-fix is asleep`. Only `wake`, the palette's **Open** and Enter in the asleep tab wake it.
+with `api-fix is asleep`. Only `wake`, the palette's **Open** and Enter in a sleeping tab wake it.
 
-**The asleep tab.** With Rex 1.1 a sleeping session stays in your sidebar. The Rex app shows its tabs as failed,
-because their host cannot be reached. About a minute after the sandbox stopped, which is when Rex notices, a tab
-opens in front of them that says `api-fix is asleep`. Press Enter in it: the sandbox wakes, your tab comes to the
-front and the asleep tab closes. In our tests that took 1 to 2 seconds after a sleep of a minute, with the agent
-still open. Close the asleep tab and it stays closed until the next sleep. The helper `rex-sandbox tabs` opens
-it, after asking the provider, so it does not show when only your own network is down. The app's **Retry** button
-does not wake a sandbox.
+**When it is asleep, the tab says so.** With Rex 1.1 a sleeping session stays in your sidebar. The Rex app shows its
+tabs as failed, because their host cannot be reached. About a minute after the sandbox stopped, which is when
+Rex notices, each of them is covered, in the same tab, by a note that says `api-fix is asleep`. Press Enter: the
+sandbox wakes, the note goes and your terminal is there again. In our tests that took 1 to 2 seconds after a
+sleep of a minute, with the agent still open. The note is a pane on your computer, enlarged over the terminal.
+Close it and it stays closed until the next sleep. The helper `rex-sandbox tabs` opens it, after asking the
+provider, so it does not show when only your own network is down. The app's **Retry** button does not wake a
+sandbox.
 
 **The agent after a long sleep.** On another machine its program is gone. For an agent that `rex-sandbox` started
 ([a project](#open-it-in-a-project)), the tab opens the same conversation again: `claude --continue`, or

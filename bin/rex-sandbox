@@ -13,7 +13,7 @@
 #   rex-sandbox doctor           check that everything it needs is here and signed in
 #   rex-sandbox connect <name>   (used by ssh) carry one connection to the sandbox. Never wakes it
 #   rex-sandbox tabs [--start]   (started by the plugin) keep every terminal of a sandbox's session in it
-#   rex-sandbox asleep <name>    (opened by "tabs") the tab that says a sandbox is asleep. Enter wakes it
+#   rex-sandbox asleep <name>    (opened by "tabs") the note over a sleeping sandbox's tab. Enter wakes it
 #   rex-sandbox state <name>     awake, asleep, starting or gone, as the provider says
 #
 # Add --json to new, list, wake and projects for one JSON answer on standard output.
@@ -1070,8 +1070,8 @@ cmd_delete() {
 
 # --------------------------------------------------------------------------------------------------- tabs
 
-# The tab that "tabs" opens in the session of a sandbox that fell asleep, on this computer. Enter wakes the
-# sandbox. Its own tabs then come back by themselves, and "tabs" closes this one. When none of them is left,
+# The pane that "tabs" puts over a tab of a sandbox that fell asleep, on this computer. Enter wakes the
+# sandbox. Its terminals then come back by themselves, and "tabs" closes this pane. When none of them is left,
 # a new terminal in the sandbox takes this one's place.
 cmd_asleep() { # name
   local name=$1 key hid why=""

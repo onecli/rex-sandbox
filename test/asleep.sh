@@ -18,12 +18,12 @@ fail() {
 # ---- when the tab opens and closes
 
 # tabs <case> <Lua that plays the events and checks what was asked of Rex>. The helper runs with a pretend
-# Rex: session s1 is api-fix's, with one tab t1 on its host. "provider" is what rex-sandbox state answers.
+# Rex: session s1 is api-fix's, with one terminal t1 on its host, in the tab w1. "provider" is what rex-sandbox state answers.
 tabs() {
   cat >"$tmp/init.lua" <<EOF
-local on, every, opened, closed, focused, asked = {}, nil, {}, {}, nil, 0
+local on, every, opened, closed, focused, zoomed, asked, active = {}, nil, {}, {}, nil, nil, 0, "w1"
 local provider = "asleep"
-local t1 = { block_id = "t1", label = "shell", host = "h1" }
+local t1 = { block_id = "t1", label = "shell", host = "h1", window_id = "w1" }
 local blocks = { t1 }
 local label = "⛵ api-fix"
 local fake = {
@@ -36,12 +36,29 @@ local fake = {
     if method == "hosts.list" then return { hosts = { { id = "h1", label = "api-fix", endpoints = { "ssh://api-fix.rex-sandbox/x" } } } } end
     if method == "session.list" then return { sessions = { { session_id = "s1", label = label } } } end
     if method == "session.list_blocks" then return { blocks = blocks } end
-    if method == "session.new_window" then
-      local b = a.layout.block
-      opened[#opened + 1] = b.label .. ":" .. table.concat(b.options.command, " ") .. (b.host and " on a host" or "")
-      blocks[#blocks + 1] = { block_id = "a" .. #opened, label = b.label }
+    if method == "session.new_split" then
+      local b, w = a.layout.block, nil
+      for _, o in ipairs(blocks) do if o.block_id == a.anchor_id then w = o.window_id end end
+      opened[#opened + 1] = b.label .. " in " .. w .. ":" .. table.concat(b.options.command, " ") .. (b.host and " on a host" or "")
+      blocks[#blocks + 1] = { block_id = "a" .. #opened, label = b.label, window_id = w }
       return { block_ids = { "a" .. #opened } }
     end
+    if method == "session.view" then
+      local windows, seen = {}, {}
+      for _, o in ipairs(blocks) do
+        if not seen[o.window_id] then
+          seen[o.window_id] = true
+          windows[#windows + 1] = { window_id = o.window_id, focused_block_id = o.block_id }
+        end
+      end
+      return { active_window_id = active, windows = windows }
+    end
+    if method == "session.zoom_block" then
+      zoomed = a.block_id
+      for _, o in ipairs(blocks) do if o.block_id == a.block_id then active = o.window_id end end
+      return {}
+    end
+    if method == "session.focus_window" then active = a.window_id return {} end
     if method == "session.focus_block" then focused = a.block_id return {} end
     if method == "block.close" then
       closed[#closed + 1] = a.block_id
@@ -66,16 +83,30 @@ EOF
   echo "ok ($1)"
 }
 
-tabs "asleep: one tab says so, and goes when the sandbox is back" '
+tabs "asleep: a pane in the same tab covers it, and goes when the sandbox is back" '
   lost()
-  is("opened", table.concat(opened, ","), "Asleep api-fix:rex-sandbox asleep api-fix")
+  is("opened", table.concat(opened, ","), "Asleep api-fix in w1:rex-sandbox asleep api-fix")
+  is("enlarged", zoomed, "a1")
   back()
   is("closed", table.concat(closed, ","), "a1")
-  is("in front", focused, "t1")
+  is("the focus", focused, "t1")
   lost()
   is("asleep again", #opened, 2)'
-tabs "two tabs lost at once: still one" '
-  local t2 = { block_id = "t2", label = "shell", host = "h1" }
+tabs "two tabs: each is covered once, and you stay on yours" '
+  local t2 = { block_id = "t2", label = "shell", host = "h1", window_id = "w2" }
+  blocks[2] = t2
+  active = "w2"
+  t2.availability = { state = "unavailable" }
+  lost() lost(t2)
+  is("opened", #opened, 2)
+  is("the tab in front", active, "w2")
+  back()
+  is("the other tab does not come forward", focused, nil)
+  back(t2)
+  is("closed", #closed, 2)
+  is("the focus", focused, "t2")'
+tabs "two panes in one tab: one cover" '
+  local t2 = { block_id = "t2", label = "shell", host = "h1", window_id = "w1" }
   blocks[2] = t2
   lost() lost(t2)
   is("opened", #opened, 1)'
