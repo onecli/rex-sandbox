@@ -185,6 +185,11 @@ A small watcher runs inside each sandbox. It looks every 20 seconds.
 - **Busy.** A terminal had input or output in the last 40 seconds, or the programs in your Rex session used
   more than 5% of a CPU. The sandbox stays on.
 - **Idle for 15 minutes.** The sandbox stops. Your files, your Rex session and the vault session are kept.
+  Typing, output and a busy CPU count as work, in any of its terminals. An agent that waits for you, or a shell that is
+  only open, does not. Two more things keep it awake (`sandbox/activity.sh`):
+  - **A command that says nothing**, such as tests that wait for a server: up to 30 minutes after its last output.
+  - **Somebody who uses a demo's link** (`boat host <port> --localhost`): 10 minutes after each visit. A page left open
+    that only asks for news in the background counts for half an hour.
 - **Closed for 10 minutes.** You closed the Rex session (its last tab). The watcher ends the vault session,
   then stops the sandbox. If you wake it later it gets a new vault session and a new Rex session. With Rex
   1.1 the 10 minutes start a minute after you close it in the app, because Rex keeps a closed session 60
@@ -212,7 +217,7 @@ tabs as failed, because their host cannot be reached. Within seconds of the stop
 note shows the steps while they happen (Boat starts the sandbox, the vault connects, Rex reconnects your
 terminals), and then your terminal is there again. The steps show in every tab of the sandbox, also when you
 wake it from the palette or a shell. The note keeps the icon of the agent that
-was open. It is a pane on your computer. Close it and the terminal gets a new
+was open, and the session's name has a 💤 for as long as it sleeps. It is a pane on your computer. Close it and the terminal gets a new
 tab once the sandbox is awake. The helper `rex-sandbox tabs` opens it, after asking the provider, so it does not
 show when only your own network is down. The app's **Retry** button does not wake a sandbox.
 

@@ -46,8 +46,13 @@ end
 -- which is REX_SANDBOX_ICON or the provider's own) is taken off as it is, whatever its characters.
 -- Otherwise a run of bytes that are not plain ASCII, then spaces, is taken off: the provider's mark, or one
 -- a session was made with before the setting changed. What is left is the sandbox's name.
-local function plain(label)
+local ASLEEP = " 💤"
+local function awake_label(label)
   label = tostring(label or "")
+  return label:sub(-#ASLEEP) == ASLEEP and label:sub(1, -#ASLEEP - 1) or label
+end
+local function plain(label)
+  label = awake_label(label)
   if ICON ~= "" and label:sub(1, #ICON + 1) == ICON .. " " then
     return (label:sub(#ICON + 2):gsub("^%s+", ""))
   end
@@ -317,6 +322,14 @@ local function look(session_id)
   for terminal in pairs(notes) do if not there[terminal] then notes[terminal] = nil write_pairs(file, notes) end end
   if #back > 0 then put_back(session_id, name, back, blocks, notes, file) end
   if #dead > 0 then put_notes(session_id, name, dead, blocks, notes, file) end
+  -- The session's name says it too, for as long as a terminal has a note in its place.
+  local list = rex.call("session.list", {})
+  for _, s in ipairs(list and list.sessions or {}) do
+    if s.session_id == session_id then
+      local want = awake_label(s.label) .. (next(notes) and ASLEEP or "")
+      if want ~= s.label then rex.call("session.set_label", { session_id = session_id, label = want }) end
+    end
+  end
 end
 
 -- One at a time per session: its terminals lose their host together, and each says so.

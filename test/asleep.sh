@@ -57,6 +57,7 @@ local fake = {
   call = function(method, a)
     if method == "hosts.list" then return { hosts = { { id = "h1", label = "api-fix", endpoints = { "ssh://api-fix.rex-sandbox/x" } } } } end
     if method == "session.list" then return { sessions = { { session_id = "s1", label = label } } } end
+    if method == "session.set_label" then label = a.label return {} end
     if method == "session.list_blocks" and unread then return nil, "no answer" end
     if method == "session.list_blocks" then return { blocks = blocks } end
     if method == "session.new_split" then
@@ -129,7 +130,11 @@ tabs "asleep: a note takes the terminal's place, and gives it back" '
   is("opened", table.concat(opened, ","), "Asleep api-fix in w1:rex-sandbox asleep api-fix")
   is("in the tab", panes("w1"), "a1")
   is("the focus", focus.w1, "a1")
+  is("the session", label, "⛵ api-fix 💤")
+  every()
+  is("the session, once", label, "⛵ api-fix 💤")
   back()
+  is("the session", label, "⛵ api-fix")
   is("in the tab", panes("w1"), "t1")
   is("the focus", focus.w1, "t1")
   lost()

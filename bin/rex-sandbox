@@ -73,7 +73,8 @@ rex_label() { printf '%s' "${ICON:+$ICON }$1"; }
 # For jq: a session's label without such a mark, so a session is found by its sandbox's name. The mark set
 # now is taken off as it is, whatever its characters. Otherwise any run of characters that are not plain
 # ASCII, then spaces, is taken off: the provider's mark, or one a session was made with before ICON changed.
-JQ_PLAIN="def plain: $(printf '%s' "$ICON" | jq -Rs . 2>/dev/null || echo '""') as \$i
+# A sleeping one has a mark after its name too, which the tabs helper puts there and takes off.
+JQ_PLAIN="def plain: sub(\" 💤\$\"; \"\") | $(printf '%s' "$ICON" | jq -Rs . 2>/dev/null || echo '""') as \$i
   | if \$i != \"\" and startswith(\$i + \" \") then .[(\$i | length) + 1:] | sub(\"^ +\"; \"\")
     else sub(\"^[^ -~]+ +\"; \"\") end;"
 
@@ -903,8 +904,8 @@ wake_step() { # boat|vault|rex|end
   esac
 }
 
-# Bring the two scripts that stay in a sandbox up to date: the watcher, and remember.sh, which notes what is open
-# in the terminals and opens it again. Run after new and after every wake, beside what you wait for, so an older
+# Bring the scripts that stay in a sandbox up to date: the watcher, activity.sh, which knows more reasons to stay
+# awake, and remember.sh, which notes what is open in the terminals and opens it again. Run after new and after every wake, beside what you wait for, so an older
 # sandbox gets them too. They are not in the first command, which has to stay small (pack_files).
 cmd_refresh() { # name
   local dir pack
@@ -912,8 +913,8 @@ cmd_refresh() { # name
   dir=$(mktemp -d "${TMPDIR:-/tmp}/rex-sandbox.XXXXXX")
   # shellcheck disable=SC2064
   trap "rm -rf '$dir'" EXIT
-  lean "$ROOT/sandbox/remember.sh" >"$dir/remember.sh" && lean "$ROOT/sandbox/rex-sandbox-watch" >"$dir/rex-sandbox-watch" || return 1
-  pack=$(cd "$dir" && COPYFILE_DISABLE=1 tar --format ustar -cf - remember.sh rex-sandbox-watch | gzip -9 | base64 | tr -d '\n')
+  lean "$ROOT/sandbox/remember.sh" >"$dir/remember.sh" && lean "$ROOT/sandbox/activity.sh" >"$dir/activity.sh" && lean "$ROOT/sandbox/rex-sandbox-watch" >"$dir/rex-sandbox-watch" || return 1
+  pack=$(cd "$dir" && COPYFILE_DISABLE=1 tar --format ustar -cf - remember.sh activity.sh rex-sandbox-watch | gzip -9 | base64 | tr -d '\n')
   # shellcheck disable=SC2016 # it is the sandbox that expands it
   provider_run "$(field "$1" id)" 60 'C=$HOME/.config/rex-sandbox; d=$(mktemp -d); W=/usr/local/bin/rex-sandbox-watch
 base64 -d | tar -xzf - -C $d || exit 1
@@ -921,7 +922,9 @@ cmp -s $d/remember.sh $C/remember.sh || mv $d/remember.sh $C/remember.sh
 bash $C/remember.sh hook
 # The setup of a new sandbox may still be putting the watcher there.
 for i in $(seq 100); do [ ! -f $C/setup-ok ] || break; sleep 0.2; done
-cmp -s $d/rex-sandbox-watch $W || { sudo -n install -m 755 $d/rex-sandbox-watch $W && sudo -n systemctl restart rex-sandbox-watch; }
+new=""
+cmp -s $d/activity.sh $C/activity.sh || { mv $d/activity.sh $C/activity.sh; new=1; }
+[ -z "$new" ] && cmp -s $d/rex-sandbox-watch $W || { sudo -n install -m 755 $d/rex-sandbox-watch $W && sudo -n systemctl restart rex-sandbox-watch; }
 bash $C/remember.sh save
 rm -rf $d' "$pack"
 }
