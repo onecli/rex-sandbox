@@ -13,7 +13,7 @@
 #   rex-sandbox doctor           check that everything it needs is here and signed in
 #   rex-sandbox connect <name>   (used by ssh) carry one connection to the sandbox. Never wakes it
 #   rex-sandbox tabs [--start]   (started by the plugin) keep every terminal of a sandbox's session in it
-#   rex-sandbox asleep <name>    (opened by "tabs") the tab that says a sandbox is asleep. Enter wakes it
+#   rex-sandbox asleep <name>    (opened by "tabs") the note in a sleeping sandbox's tab. Enter wakes it
 #   rex-sandbox state <name>     awake, asleep, starting or gone, as the provider says
 #
 # Add --json to new, list, wake and projects for one JSON answer on standard output.
@@ -862,6 +862,7 @@ EOF
     fi
   fi
   N_OK=1
+  detached "$SELF" refresh "$name" </dev/null >/dev/null 2>&1 &
   if [ -n "$JSON" ]; then
     jq -cn --arg name "$name" --arg id "$id" --arg host "$name.rex-sandbox" --arg rsid "$rsid" --argjson ms "$(($(now_ms) - N_T0))" \
       '{name: $name, id: $id, host: $host, ms: $ms} + (if $rsid != "" then {session_id: $rsid} else {} end)'
@@ -889,6 +890,42 @@ cmd_list() {
   fi
 }
 
+# The steps of a wake, for the notes in the sandbox's tabs (cmd_asleep), whoever wakes it: a line "<ms> <step>"
+# as each begins, in sessions/<name>.waking. "end" is for a wake that failed: the notes then ask again.
+WAKE_NAME=""
+wake_step() { # boat|vault|rex|end
+  local f=$STATE/sessions/$WAKE_NAME.waking
+  [ -n "$WAKE_NAME" ] || return 0
+  case "$1" in
+    end) rm -f "$f" ;;
+    boat) echo "$(now_ms) boat" >"$f" ;;
+    *) echo "$(now_ms) $1" >>"$f" ;;
+  esac
+}
+
+# Bring the two scripts that stay in a sandbox up to date: the watcher, and remember.sh, which notes what is open
+# in the terminals and opens it again. Run after new and after every wake, beside what you wait for, so an older
+# sandbox gets them too. They are not in the first command, which has to stay small (pack_files).
+cmd_refresh() { # name
+  local dir pack
+  have_session "$1"
+  dir=$(mktemp -d "${TMPDIR:-/tmp}/rex-sandbox.XXXXXX")
+  # shellcheck disable=SC2064
+  trap "rm -rf '$dir'" EXIT
+  lean "$ROOT/sandbox/remember.sh" >"$dir/remember.sh" && lean "$ROOT/sandbox/rex-sandbox-watch" >"$dir/rex-sandbox-watch" || return 1
+  pack=$(cd "$dir" && COPYFILE_DISABLE=1 tar --format ustar -cf - remember.sh rex-sandbox-watch | gzip -9 | base64 | tr -d '\n')
+  # shellcheck disable=SC2016 # it is the sandbox that expands it
+  provider_run "$(field "$1" id)" 60 'C=$HOME/.config/rex-sandbox; d=$(mktemp -d); W=/usr/local/bin/rex-sandbox-watch
+base64 -d | tar -xzf - -C $d || exit 1
+cmp -s $d/remember.sh $C/remember.sh || mv $d/remember.sh $C/remember.sh
+bash $C/remember.sh hook
+# The setup of a new sandbox may still be putting the watcher there.
+for i in $(seq 100); do [ ! -f $C/setup-ok ] || break; sleep 0.2; done
+cmp -s $d/rex-sandbox-watch $W || { sudo -n install -m 755 $d/rex-sandbox-watch $W && sudo -n systemctl restart rex-sandbox-watch; }
+bash $C/remember.sh save
+rm -rf $d' "$pack"
+}
+
 cmd_wake() {
   local name="" t0 id sid state host port was i tmp why renewed=false wpid="" ipid visited="" after=0 tabs tpid hid address rsid="" here=""
   for a in "$@"; do case "$a" in --json) JSON=1 ;; --into-tab) here=1 ;; *) name=$a ;; esac; done
@@ -899,7 +936,9 @@ cmd_wake() {
   sid=$(field "$name" onecli_session)
   tmp=$(mktemp -d "${TMPDIR:-/tmp}/rex-sandbox.XXXXXX")
   # shellcheck disable=SC2064
-  trap "rm -rf '$tmp'" EXIT
+  trap "rm -rf '$tmp'; wake_step end" EXIT
+  WAKE_NAME=$name
+  wake_step boat
   # One visit to the sandbox, every time, so that wake repairs a session whatever happened to it. After a
   # long sleep the sandbox is on another machine, with another address and another host key.
   # The visit is tried at once, beside the question where the sandbox is and beside the wake call itself. An
@@ -957,6 +996,7 @@ EOF
     done
     [ "$state" = awake ] || die "$name is still waking. Try again in a moment"
   fi
+  wake_step vault
   # One Rex session, one vault session. When the old one is over (this sandbox closed it with its Rex
   # session, or it was ended in the OneCLI account), the sandbox gets a new one.
   wait "$tpid"
@@ -976,6 +1016,7 @@ EOF
   write_ssh_entry "$name" "$id"
   write_session "$name" "$id" "$sid" "$host" "$port"
   rm -f "$STATE/sessions/$name.refused"
+  wake_step rex
   # The session's tab on the Rex server here: the one it has, or a new one when its last tab was closed. A tab
   # that waited for the sandbox comes back by itself, about a second after this in our tests.
   if [ "$tabs" = here ]; then
@@ -997,6 +1038,9 @@ EOF
     fi
     "$SELF" tabs --start
   fi
+  WAKE_NAME=""
+  # In a session of its own: a tab that ran this may close now.
+  detached "$SELF" refresh "$name" </dev/null >/dev/null 2>&1 &
   if [ -n "$JSON" ]; then
     jq -cn --arg name "$name" --arg id "$id" --arg was "$was" --arg host "$name.rex-sandbox" --arg rsid "$rsid" \
       --argjson renewed "$renewed" --argjson ms "$(($(now_ms) - t0))" \
@@ -1064,36 +1108,96 @@ cmd_delete() {
   why=$(provider_delete "$id") || say "the sandbox $id could not be deleted (${why:-the provider refused}). Check your provider"
   use_rex && rex_forget_tabs "$name"
   use_rex && "$REX" hosts remove "$name" >/dev/null 2>&1
-  rm -f "$(session_file "$name")" "$STATE/sessions/$name.refused" "$STATE/sessions/$name.project" "$STATE/ssh.d/$name.conf" "$STATE/known_hosts.d/$name"
+  rm -f "$(session_file "$name")" "$STATE/sessions/$name.refused" "$STATE/sessions/$name.waking" "$STATE/sessions/$name".*.asleep "$STATE/sessions/$name".*.programs "$STATE/sessions/$name.project" "$STATE/ssh.d/$name.conf" "$STATE/known_hosts.d/$name"
   echo "$name is deleted"
 }
 
 # --------------------------------------------------------------------------------------------------- tabs
 
-# The tab that "tabs" opens in the session of a sandbox that fell asleep, on this computer. Enter wakes the
-# sandbox. Its own tabs then come back by themselves, and "tabs" closes this one. When none of them is left,
+# The note that "tabs" puts in the place of a terminal whose sandbox fell asleep, on this computer. Enter wakes
+# the sandbox. "tabs" then gives the terminal its place back and closes this. When none of them is left,
 # a new terminal in the sandbox takes this one's place.
-cmd_asleep() { # name
-  local name=$1 key hid why=""
+cmd_asleep() { # name [program]
+  # Rex gives a tab the icon of the program in front, which it knows by the name it was started under. So the note
+  # runs under the name of what was open in this terminal. It has to be a job of its own, and no shell: Rex would
+  # see the "login" around it, or show a shell as one.
+  if [ -n "${2:-}" ] && command -v perl >/dev/null 2>&1; then
+    set -m
+    (exec -a "$2" perl -e '$SIG{$_} = "IGNORE" for qw(INT TSTP); system(@ARGV); exit($? >> 8)' "$SELF" asleep "$1")
+    exit
+  fi
+  local name=$1 key hid why="" view out
   have_session "$name"
+  out=$(mktemp "${TMPDIR:-/tmp}/rex-sandbox.XXXXXX")
+  trap 'kill "$view" 2>/dev/null; rm -f "$out"; printf "\033[?25h"' EXIT
   while :; do
-    printf '\033]0;%s is asleep\007\033[H\033[2J\033[3J\033[?25l' "$name"
-    printf '\n\n   \033[1m%s is asleep\033[0m\n\n' "$name"
-    printf '   It stopped because nothing was happening in it. Your files are saved.\n\n'
-    [ -z "${why:-}" ] || printf '   \033[31m%s\033[0m\n\n' "$why"
-    printf '   \033[1mEnter\033[0m  wake it and go back to where you were\n'
-    IFS= read -rs key || exit 0
+    asleep_note "$name" "$why"
+    # Whoever wakes it, here or from another tab or the palette: the steps show in every tab of it.
+    (while :; do
+      wake_view "$name" && asleep_note "$name" "$why"
+      sleep 0.5
+    done) &
+    view=$!
     # What was typed before Enter, into a tab that looked like a terminal, is not for anyone.
-    printf '\n   Waking it. This takes 2 to 20 seconds.\n'
+    IFS= read -rs key || exit 0
     hid=$("$REX" api call hosts.list 2>/dev/null | jq -r --arg l "$name" '[.hosts[]? | select(.label == $l) | .id][0] // empty')
+    # In a session of its own: this note closes as soon as its terminal is back, and the wake has more to do then.
     if [ -n "$hid" ] && "$REX" block ls -s "${REX_BLOCK:-}" --json 2>/dev/null | jq -e --arg h "$hid" 'any(.blocks[]?; .host == $h)' >/dev/null; then
       # The tab ends when "tabs" sees the others come back. Should it not, it ends by itself.
-      why=$("$SELF" wake "$name" 2>&1 >/dev/null) && { sleep 45; exit 0; }
+      at_once detached "$SELF" wake "$name" </dev/null 2>"$out" >/dev/null && { sleep 45; exit 0; }
     else
-      why=$("$SELF" wake "$name" --into-tab 2>&1 >/dev/null) && exit 0
+      at_once detached "$SELF" wake "$name" --into-tab </dev/null 2>"$out" >/dev/null && exit 0
     fi
+    why=$(cat "$out")
+    kill "$view" 2>/dev/null
+    wait "$view" 2>/dev/null
     why=$(printf '%s' "$why" | tail -1 | sed 's/^rex-sandbox: //')
     why=${why:-It did not wake. Try again in a moment}
+  done
+}
+
+asleep_note() { # name why
+  printf '\033]0;%s is asleep\007\033[H\033[2J\033[3J\033[?25l' "$1"
+  printf '\n\n   \033[1m%s is asleep\033[0m\n\n' "$1"
+  printf '   Nothing is running in it. Your files are saved.\n\n'
+  [ -z "$2" ] || printf '   \033[31m%s\033[0m\n\n' "$2"
+  printf '   \033[1mEnter\033[0m  wake it and go back to where you were\n'
+}
+
+# The steps of the wake that is under way, as they happen (wake_step). Returns 1 at once when there is none, and
+# 0 when it failed or took over a minute and a half.
+wake_view() { # name
+  local f=$STATE/sessions/$1.waking now at step i=0 first="" keys starts n k mark took label hint spin
+  spin=('\0342\0240\0213' '\0342\0240\0231' '\0342\0240\0271' '\0342\0240\0270' '\0342\0240\0274' '\0342\0240\0264' '\0342\0240\0246' '\0342\0240\0247' '\0342\0240\0207' '\0342\0240\0217')
+  while now=$(now_ms); do
+    keys=() starts=()
+    while read -r at step; do keys+=("$step") starts+=("$at"); done 2>/dev/null <"$f"
+    n=${#keys[@]}
+    [ "$n" -gt 0 ] && [ $((now - starts[0])) -lt 90000 ] || { [ -n "$first" ]; return; }
+    [ -n "$first" ] || printf '\033]0;Waking %s\007\033[2J\033[3J\033[?25l' "$1"
+    first=1
+    printf '\033[H\n\n   \033[1mWaking %s\033[0m  \033[2m%d s\033[0m\033[K\n\n' "$1" $(((now - starts[0]) / 1000))
+    for k in 0 1 2; do
+      case $k in
+        0) label="Boat starts the sandbox" hint="" ;;
+        1) label="The vault connects" ;;
+        # Rex tries a host it lost again by a clock of its own. Nothing asked of it makes it try sooner.
+        2) label="Rex reconnects your terminals" hint=" (up to 30 s)" ;;
+      esac
+      if [ $((k + 1)) -lt "$n" ]; then
+        took=$((starts[k + 1] - starts[k]))
+        printf '   \033[32m\342\234\223\033[0m %-32s \033[2m%d.%d s\033[0m\033[K\n' "$label" $((took / 1000)) $((took % 1000 / 100))
+      elif [ $((k + 1)) = "$n" ]; then
+        mark=${spin[i % 10]}
+        took=$((now - starts[k]))
+        printf '   \033[36m%b\033[0m %-32s \033[2m%d.%d s%s\033[0m\033[K\n' "$mark" "$label" $((took / 1000)) $((took % 1000 / 100)) "$hint"
+      else
+        printf '   \033[2m\302\267 %s\033[0m\033[K\n' "$label"
+      fi
+    done
+    printf '\n   \033[2mYour tabs, folders and agent conversations come back here.\033[0m\033[K\n'
+    i=$((i + 1))
+    sleep 0.1
   done
 }
 
@@ -1191,7 +1295,7 @@ EOF
   # Carry the bytes, with a small relay of our own (bin/rex-sandbox-relay) and not with nc, for one reason:
   # the relay sends every small packet at once, and nc cannot be told to. A computer with no perl uses nc.
   if command -v perl >/dev/null 2>&1 && [ -f "$ROOT/bin/rex-sandbox-relay" ]; then
-    exec perl "$ROOT/bin/rex-sandbox-relay" "$host" "$port"
+    exec perl "$ROOT/bin/rex-sandbox-relay" "$host" "$port" "$SELF" state "$name"
   fi
   exec nc "$host" "$port"
 }
@@ -1269,6 +1373,7 @@ case "$cmd" in
   tabs) cmd_tabs "$@" ;;
   projects) cmd_projects "$@" ;;
   asleep) cmd_asleep "$@" ;;
+  refresh) cmd_refresh "$@" ;;
   doctor) cmd_doctor "$@" ;;
   help | -h | --help) sed -n '2,20p' "$SELF" | sed 's/^# \{0,1\}//' ;;
   *) die "unknown command $cmd. Try: rex-sandbox help" ;;

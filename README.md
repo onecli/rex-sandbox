@@ -205,21 +205,33 @@ is empty. A sandbox that fell asleep by itself and that you come back to an hour
 second way.
 
 A connection never wakes a sandbox by accident: ssh to a sleeping session is refused in a quarter of a second
-with `api-fix is asleep`. Only `wake`, the palette's **Open** and Enter in the asleep tab wake it.
+with `api-fix is asleep`. Only `wake`, the palette's **Open** and Enter in a sleeping tab wake it.
 
-**The asleep tab.** With Rex 1.1 a sleeping session stays in your sidebar. The Rex app shows its tabs as failed,
-because their host cannot be reached. About a minute after the sandbox stopped, which is when Rex notices, a tab
-opens in front of them that says `api-fix is asleep`. Press Enter in it: the sandbox wakes, your tab comes to the
-front and the asleep tab closes. In our tests that took 1 to 2 seconds after a sleep of a minute, with the agent
-still open. Close the asleep tab and it stays closed until the next sleep. The helper `rex-sandbox tabs` opens
-it, after asking the provider, so it does not show when only your own network is down. The app's **Retry** button
-does not wake a sandbox.
+**When it is asleep, the tab says so.** With Rex 1.1 a sleeping session stays in your sidebar. The Rex app shows its
+tabs as failed, because their host cannot be reached. Within seconds of the stop, however it was stopped, a note that says `api-fix is asleep` takes the place of each terminal, in the same tab. Press Enter: the
+note shows the steps while they happen (Boat starts the sandbox, the vault connects, Rex reconnects your
+terminals), and then your terminal is there again. The steps show in every tab of the sandbox, also when you
+wake it from the palette or a shell. The note keeps the icon of the agent that
+was open. It is a pane on your computer. Close it and the terminal gets a new
+tab once the sandbox is awake. The helper `rex-sandbox tabs` opens it, after asking the provider, so it does not
+show when only your own network is down. The app's **Retry** button does not wake a sandbox.
 
-**The agent after a long sleep.** On another machine its program is gone. For an agent that `rex-sandbox` started
-([a project](#open-it-in-a-project)), the tab opens the same conversation again: `claude --continue`, or
-`jcode --resume` with the newest conversation of the project. It waits for you and does not go on by itself. An
-agent you had quit stays quit, and one you started by hand is not opened again. 14 to 21 seconds in two tests
-on another machine. Other programs, such as a development server, are not started again, and `/tmp` is empty.
+**Back to where you were.** After a short sleep every program is still open. After a long one the sandbox is on
+another machine and its programs are gone, so each terminal is brought back by what was noted while it was awake
+(`sandbox/remember.sh`, every 20 seconds, kept in the sandbox only):
+
+- Every terminal is in the folder it was in.
+- Coding agents open their conversation again, in whichever tab, also when you started them by hand: Claude Code,
+  jcode and Codex the very one that was open, OpenCode, Pi and Cursor the newest one of that folder. They keep how
+  they were started (the model, the permission or approval mode). They wait for you and do not go on by themselves.
+  An agent you had quit stays quit.
+- Another program, such as a development server, is named and not started again, unless you list it. In its folder:
+  `bash ~/.config/rex-sandbox/remember.sh keep ./demo.sh`. The list belongs to the sandbox, each line has a folder and a
+  command, and they start side by side with a log each. `kept` shows the list with the logs, and
+  `drop` takes the lines of the folder off it. Give each its own port.
+- What was on the screen of a plain shell, and `/tmp`, are gone.
+
+A sandbox made with an older version gets this at its next wake, so it works from the sleep after that.
 
 Clicking a tab of a sleeping sandbox does not wake it. In our tests
 the tab was back and took typing 2.4 seconds after the wake started, with a program in it still counting.
