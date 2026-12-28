@@ -201,6 +201,8 @@ end
 local function put_notes(session_id, name, dead, blocks, notes, file)
   local r = rex.exec({ SELF, "state", name }, { env = ENV, timeout = 10 })
   if not (r and r.ok and r.stdout:match("^asleep")) then return end
+  -- The steps of the last wake, which the note would show for a wake that is under way.
+  os.remove(STATE .. "/sessions/" .. name .. ".waking")
   local view = rex.call("session.view", { session_id = session_id }) or {}
   local placed, taken, to = {}, {}, {}
   for _, b in ipairs(blocks) do

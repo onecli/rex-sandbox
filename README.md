@@ -210,17 +210,24 @@ with `api-fix is asleep`. Only `wake`, the palette's **Open** and Enter in a sle
 **When it is asleep, the tab says so.** With Rex 1.1 a sleeping session stays in your sidebar. The Rex app shows its
 tabs as failed, because their host cannot be reached. About a minute after the sandbox stopped, which is when
 Rex notices, a note that says `api-fix is asleep` takes the place of each terminal, in the same tab. Press Enter: the
-sandbox wakes, the note goes and your terminal is there again. In our tests that took 1 to 2 seconds after a
-sleep of a minute, with the agent still open. The note is a pane on your computer.
-Close it and the terminal gets a new tab once the sandbox is awake. The helper `rex-sandbox tabs` opens it, after asking the
-provider, so it does not show when only your own network is down. The app's **Retry** button does not wake a
-sandbox.
+note shows the steps while they happen (Boat starts the sandbox, the vault connects, Rex reconnects your
+terminals), and then your terminal is there again. The steps show in every tab of the sandbox, also when you
+wake it from the palette or a shell. The note is a pane on your computer. Close it and the terminal gets a new
+tab once the sandbox is awake. The helper `rex-sandbox tabs` opens it, after asking the provider, so it does not
+show when only your own network is down. The app's **Retry** button does not wake a sandbox.
 
-**The agent after a long sleep.** On another machine its program is gone. For an agent that `rex-sandbox` started
-([a project](#open-it-in-a-project)), the tab opens the same conversation again: `claude --continue`, or
-`jcode --resume` with the newest conversation of the project. It waits for you and does not go on by itself. An
-agent you had quit stays quit, and one you started by hand is not opened again. 14 to 21 seconds in two tests
-on another machine. Other programs, such as a development server, are not started again, and `/tmp` is empty.
+**Back to where you were.** After a short sleep every program is still open. After a long one the sandbox is on
+another machine and its programs are gone, so each terminal is brought back by what was noted while it was awake
+(`sandbox/remember.sh`, every 20 seconds, kept in the sandbox only):
+
+- Every terminal is in the folder it was in.
+- Claude Code and jcode open the same conversation again, in whichever tab, also when you started them by hand.
+  Claude Code keeps its `--model`, `--permission-mode` and `--effort`, and `--dangerously-skip-permissions`. It
+  waits for you and does not go on by itself. An agent you had quit stays quit.
+- Another program, such as a development server, is named and not started again.
+- What was on the screen of a plain shell, and `/tmp`, are gone.
+
+A sandbox made with an older version gets this at its next wake, so it works from the sleep after that.
 
 Clicking a tab of a sleeping sandbox does not wake it. In our tests
 the tab was back and took typing 2.4 seconds after the wake started, with a program in it still counting.

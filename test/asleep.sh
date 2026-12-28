@@ -1,6 +1,6 @@
 #!/bin/sh
 # A sandbox that falls asleep: the note that says so and wakes it (bin/rex-sandbox-tabs.lua, rex-sandbox asleep),
-# and the agent whose conversation is opened again on another machine (sandbox/project.sh --resume). Rex's server,
+# the steps of a wake, and what is opened again on another machine (sandbox/remember.sh). Rex's server,
 # the sandbox and the agents are pretend ones. Makes no sandbox, reaches nothing outside and changes nothing in
 # your own config.
 set -eu
@@ -269,68 +269,99 @@ asleep 1 '1 0' '\n\n'
 [ "$(calls)" = "wake api-fix,wake api-fix," ] && grep -q 'Boat said no' "$tmp/out" || fail "a wake that fails" "$(cat "$tmp/out")"
 echo "ok (a wake that fails is said, and Enter tries again)"
 
-# ---- the agent's conversation, in the sandbox
+# ---- the steps of a wake
+
+steps() { # <what sessions/api-fix.waking holds, "" for no file>: what the note shows in half a second
+  rm -f "$tmp/state/sessions/api-fix.waking"
+  [ -z "$1" ] || printf -- "$1" >"$tmp/state/sessions/api-fix.waking"
+  HERE="$here" REX_SANDBOX_HOME="$tmp/state" bash -c '. "$HERE/bin/rex-sandbox"; now_ms() { echo 9000; }
+    (wake_view api-fix; echo "ended $?") & p=$!; sleep 0.5; kill $p 2>/dev/null; wait $p 2>/dev/null; true' >"$tmp/out" 2>&1
+}
+steps ''
+grep -q '^ended 1$' "$tmp/out" || fail "no wake" "$(cat "$tmp/out")"
+steps '1000 boat\n3500 vault\n'
+grep -q 'Boat starts the sandbox .*2.5 s' "$tmp/out" && grep -q 'The vault connects' "$tmp/out" && ! grep -q 'ended' "$tmp/out" || fail "steps" "$(cat "$tmp/out")"
+steps '-90000 boat\n'
+grep -q '^ended 1$' "$tmp/out" || fail "an old wake" "$(cat "$tmp/out")"
+echo "ok (the steps of a wake show while it is under way, with how long each took)"
+
+# ---- what was open, opened again (sandbox/remember.sh)
 
 mkdir -p "$tmp/bin"
 for a in claude jcode; do
-  printf '#!/bin/sh\necho "$(basename "$0") $* in $(basename "$PWD")" >>"$HOME/ran"\ncp "$HOME/.config/rex-sandbox/agent-open" "$HOME/noted"\n' >"$tmp/bin/$a"
+  printf '#!/bin/sh\necho "$(basename "$0") $* in $(basename "$PWD")" >>"$HOME/ran"\n' >"$tmp/bin/$a"
 done
 printf '#!/bin/sh\necho "${STOPPING:-running}"\n' >"$tmp/bin/systemctl"
 chmod +x "$tmp/bin/"*
 home=$tmp/home
-mkdir -p "$home/.config/rex-sandbox" "$home/web" "$home/.jcode/sessions"
-open=$home/.config/rex-sandbox/agent-open
+note=$home/.config/rex-sandbox/open
+mkdir -p "$home/.config/rex-sandbox" "$home/web" "$home/.claude/projects/web"
+touch "$home/.claude/projects/web/abc-1.jsonl"
+cp "$here/sandbox/remember.sh" "$home/.config/rex-sandbox/remember.sh"
+printf 'PATH="%s:$PATH"\n' "$tmp/bin" >"$home/.profile"
+echo 'bash ~/.config/rex-sandbox/project.sh --resume # older' >>"$home/.profile"
+remember() { env HOME="$home" PATH="$tmp/bin:$PATH" BOOT_ID="$tmp/boot" ${3:+"$3"} bash "$here/sandbox/remember.sh" "$1" ${2:+"$2"}; }
+echo now >"$tmp/boot"
+remember hook && remember hook
+[ "$(grep -c 'remember.sh back' "$home/.profile")" = 1 ] && ! grep -q -- --resume "$home/.profile" || fail "the profile" "$(cat "$home/.profile")"
+echo "ok (the login shell gets its line once, and the older one goes)"
 
-# resume <the tab the note is of> <agent> [STOPPING=stopping]: a login shell came back in tab block:1.
-resume() {
-  rm -f "$home/ran" "$home/noted"
-  printf '%s\n' "$1" "another-start" "$2" "$home/web" >"$open"
-  env HOME="$home" PATH="$tmp/bin:$PATH" REX_BLOCK=block:1 ${3:+"$3"} bash "$here/sandbox/project.sh" --resume >/dev/null 2>&1 </dev/null
-  sleep 1.5
+# open <terminal> <start> <folder> <kind> <what> <options>: a line of the note
+open() { printf '%s\037%s\037%s\037%s\037%s\037%s\n' "$@"; }
+# login <terminal>: a login shell, as Rex starts one, that says where it is and ends. What it ran lands in $home/ran.
+login() {
+  rm -f "$home/ran"
+  echo 'echo "at $(basename "$PWD")"' | env -i HOME="$home" PATH="$PATH" TERM=dumb BOOT_ID="$tmp/boot" REX_BLOCK="$1" bash -li >"$tmp/out" 2>/dev/null || true
 }
 ran() { cat "$home/ran" 2>/dev/null || true; }
-resume block:1 claude
-[ "$(ran)" = "claude --continue in web" ] || fail "claude" "$(ran)"
-[ -s "$home/noted" ] && [ ! -e "$open" ] || fail "the note" "it has to be there while the agent is open, and gone once it was quit"
-echo "ok (Claude Code continues its conversation, and the note goes when it is quit)"
-echo "{\"id\":\"old\",\"working_dir\":\"$home/web\",\"parent_id\":null}" >"$home/.jcode/sessions/1.json"
-echo "{\"id\":\"mine\",\"working_dir\":\"$home/web\",\"parent_id\":null}" >"$home/.jcode/sessions/2.json"
-echo "{\"id\":\"child\",\"working_dir\":\"$home/web\",\"parent_id\":\"mine\"}" >"$home/.jcode/sessions/3.json"
-echo "{\"id\":\"elsewhere\",\"working_dir\":\"/x\",\"parent_id\":null}" >"$home/.jcode/sessions/4.json"
-for i in 1 2 3 4; do touch -t "20260101000$i" "$home/.jcode/sessions/$i.json"; done
-# Many newer ones of other folders do not hide it.
-for i in $(seq 60); do echo '{"id":"other","working_dir":"/x","parent_id":null}' >"$home/.jcode/sessions/n$i.json"; done
-resume block:1 jcode
-[ "$(ran)" = "jcode --resume mine in web" ] || fail "jcode" "$(ran)"
-echo "ok (jcode opens the newest conversation of the project)"
-resume block:2 claude
-[ -z "$(ran)" ] && [ -e "$open" ] || fail "another tab" "$(ran)"
-echo "ok (another tab opens nothing and leaves the note)"
-resume block:1 claude STOPPING=stopping
-[ -e "$open" ] || fail "a machine that is stopping" "the note is gone, so the agent would not come back"
-echo "ok (an agent that ends with the machine is opened again next time)"
-
-# The whole way: a session starts its agent, the machine goes, and Rex gives the tab a new login shell. Nothing
-# here calls --resume: the line that project.sh put in the shell's profile has to.
-home=$tmp/whole
-mkdir -p "$home/.config/rex-sandbox"
-cp "$here/sandbox/project.sh" "$home/.config/rex-sandbox/project.sh"
-printf 'PATH="%s:$PATH"\n' "$tmp/bin" >"$home/.profile"
-echo '{"repo":"","branch":"x","agent":"claude","task":"first","trusted":false}' >"$home/.config/rex-sandbox/project.json"
-open=$home/.config/rex-sandbox/agent-open
-# login <tab>: an interactive login shell, as Rex starts one, that ends at once.
-login() { env -i HOME="$home" PATH="$PATH" TERM=dumb REX_BLOCK="$1" STOPPING=stopping bash -li </dev/null >/dev/null 2>&1 || true; }
-env HOME="$home" PATH="$tmp/bin:$PATH" REX_BLOCK=block:1 STOPPING=stopping bash "$home/.config/rex-sandbox/project.sh" </dev/null >/dev/null 2>&1
-sleep 1.5
-[ "$(ran | sed 's/ in .*//')" = "claude -- first" ] && [ -e "$open" ] || fail "the whole way" "the agent was not started and noted: $(ran)"
-rm "$home/ran"
+{
+  open block:1 before "$home/web" claude abc-1 "--model opus[1m] --permission-mode auto"
+  open block:2 before "$home/web" jcode session_x_1 ""
+  open block:3 before "$home/web" run "pnpm dev" ""
+  open block:4 before "$home/gone" "" "" ""
+  open block:5 now "$home/web" claude abc-1 ""
+  open block:6 before "$home/web" claude 'x;touch /tmp/no' ""
+} >"$note"
 login block:1
-if [ -r /proc/sys/kernel/random/boot_id ]; then [ -z "$(ran)" ] || fail "the same start of the machine" "$(ran)"; fi
-rm -f "$home/ran"
-# Another start of the machine: the note is from a start with another id.
-sed '2s/.*/another-start/' "$open" >"$open.new" && mv "$open.new" "$open"
+[ "$(ran)" = "claude --model opus[1m] --permission-mode auto --resume abc-1 in web" ] || fail "claude" "$(ran)"
+grep -q '^at web$' "$tmp/out" || fail "claude" "the shell after it is not in its folder: $(cat "$tmp/out")"
+login block:1
+[ -z "$(ran)" ] || fail "claude" "opened twice: $(ran)"
+echo "ok (Claude Code: the same conversation, folder and options, once)"
 login block:2
-[ -z "$(ran)" ] || fail "the whole way" "another tab opened it: $(ran)"
-login block:1
-[ "$(ran | sed 's/ in .*//')" = "claude --continue" ] || fail "the whole way" "the login shell did not open the agent again: $(ran)"
-echo "ok (the whole way: started, the machine gone, and opened again by the tab's own login shell)"
+[ "$(ran)" = "jcode --resume session_x_1 in web" ] || fail "jcode" "$(ran)"
+echo "ok (jcode: the same conversation)"
+login block:3
+[ -z "$(ran)" ] && grep -q 'pnpm dev' "$tmp/out" && grep -q '^at web$' "$tmp/out" || fail "a program" "$(cat "$tmp/out")"
+echo "ok (another program is named and not started, in its folder)"
+login block:4
+grep -q '^at home$' "$tmp/out" || fail "a folder that is gone" "$(cat "$tmp/out")"
+login block:5
+[ -z "$(ran)" ] || fail "the same start of the machine" "$(ran)"
+login block:6
+[ "$(ran)" = "claude --continue in web" ] || fail "an odd conversation id" "$(ran)"
+login block:9
+[ -z "$(ran)" ] || fail "a new terminal" "$(ran)"
+echo "ok (a folder that is gone, the same start of the machine, an odd id, a new terminal)"
+
+# Noting it reads /proc, so on Linux only (CI runs both).
+if [ -r /proc/self/environ ] && command -v script >/dev/null 2>&1; then
+  cat >"$tmp/bin/claude" <<'EOF'
+#!/bin/sh
+mkdir -p "$HOME/.claude/sessions"
+echo '{"sessionId":"abc-1"}' >"$HOME/.claude/sessions/$$.json"
+sleep 5
+EOF
+  rm -f "$note"
+  open block:8 before "$home/web" claude abc-1 "" >"$note"
+  # shellcheck disable=SC2016
+  env HOME="$home" PATH="$tmp/bin:$PATH" REX_BLOCK=block:7 script -qec 'bash -c "cd $HOME/web; claude --model opus --resume abc-1 -- --effort; true"' /dev/null >/dev/null 2>&1 </dev/null &
+  sleep 1.5
+  remember save "" STOPPING=stopping
+  ! grep -q block:7 "$note" || fail "a machine that stops" "it was noted"
+  remember save
+  [ "$(grep block:7 "$note")" = "$(open block:7 now "$home/web" claude abc-1 "--model opus")" ] || fail "noting" "$(tr '\037' '|' <"$note")"
+  echo "ok (what is open is noted: the conversation, the folder and the options, not the task)"
+  wait
+  if [ "$(cut -d. -f1 /proc/uptime)" -lt 600 ]; then grep -q block:8 "$note" || fail "noting" "a terminal that is not back yet was forgotten"; fi
+fi

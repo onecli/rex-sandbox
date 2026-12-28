@@ -93,6 +93,8 @@ while sleep "$EVERY"; do
     fi
     continue
   fi
+  # What is open in the terminals, for when this sandbox comes back on another machine.
+  [ ! -f "$C/remember.sh" ] || bash "$C/remember.sh" save
   cpu=$(cpu_usec)
   pct=$(((cpu - prev_cpu) / (10000 * (now - last_tick)))) # percent of ONE core
   [ "$pct" -lt 0 ] && pct=0
