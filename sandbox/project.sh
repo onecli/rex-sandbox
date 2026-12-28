@@ -41,9 +41,10 @@ if [ "${1:-}" = --resume ]; then
     claude) open_agent claude --continue ;;
     jcode)
       # The newest conversation of this folder that a person had, not one an agent started for itself.
-      id=$(ls -t "$HOME"/.jcode/sessions/*.json 2>/dev/null | head -50 | while IFS= read -r f; do
-        jq -r --arg d "$dir" 'select(.working_dir == $d and .parent_id == null) | .id' "$f" 2>/dev/null
-      done | head -1)
+      id=$(ls -t "$HOME"/.jcode/sessions/*.json 2>/dev/null | while IFS= read -r f; do
+        found=$(jq -r --arg d "$dir" 'select(.working_dir == $d and .parent_id == null) | .id' "$f" 2>/dev/null)
+        [ -z "$found" ] || { echo "$found"; break; }
+      done)
       if [ -n "$id" ]; then open_agent jcode --resume "$id"; else open_agent jcode; fi
       ;;
   esac

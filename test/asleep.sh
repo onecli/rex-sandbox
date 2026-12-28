@@ -169,6 +169,8 @@ echo "{\"id\":\"mine\",\"working_dir\":\"$home/web\",\"parent_id\":null}" >"$hom
 echo "{\"id\":\"child\",\"working_dir\":\"$home/web\",\"parent_id\":\"mine\"}" >"$home/.jcode/sessions/3.json"
 echo "{\"id\":\"elsewhere\",\"working_dir\":\"/x\",\"parent_id\":null}" >"$home/.jcode/sessions/4.json"
 for i in 1 2 3 4; do touch -t "20260101000$i" "$home/.jcode/sessions/$i.json"; done
+# Many newer ones of other folders do not hide it.
+for i in $(seq 60); do echo '{"id":"other","working_dir":"/x","parent_id":null}' >"$home/.jcode/sessions/n$i.json"; done
 resume block:1 jcode
 [ "$(ran)" = "jcode --resume mine in web" ] || fail "jcode" "$(ran)"
 echo "ok (jcode opens the newest conversation of the project)"
@@ -178,3 +180,28 @@ echo "ok (another tab opens nothing and leaves the note)"
 resume block:1 claude STOPPING=stopping
 [ -e "$open" ] || fail "a machine that is stopping" "the note is gone, so the agent would not come back"
 echo "ok (an agent that ends with the machine is opened again next time)"
+
+# The whole way: a session starts its agent, the machine goes, and Rex gives the tab a new login shell. Nothing
+# here calls --resume: the line that project.sh put in the shell's profile has to.
+home=$tmp/whole
+mkdir -p "$home/.config/rex-sandbox"
+cp "$here/sandbox/project.sh" "$home/.config/rex-sandbox/project.sh"
+printf 'PATH="%s:$PATH"\n' "$tmp/bin" >"$home/.profile"
+echo '{"repo":"","branch":"x","agent":"claude","task":"first","trusted":false}' >"$home/.config/rex-sandbox/project.json"
+open=$home/.config/rex-sandbox/agent-open
+# login <tab>: an interactive login shell, as Rex starts one, that ends at once.
+login() { env -i HOME="$home" PATH="$PATH" TERM=dumb REX_BLOCK="$1" STOPPING=stopping bash -li </dev/null >/dev/null 2>&1 || true; }
+env HOME="$home" PATH="$tmp/bin:$PATH" REX_BLOCK=block:1 STOPPING=stopping bash "$home/.config/rex-sandbox/project.sh" </dev/null >/dev/null 2>&1
+sleep 1.5
+[ "$(ran | sed 's/ in .*//')" = "claude -- first" ] && [ -e "$open" ] || fail "the whole way" "the agent was not started and noted: $(ran)"
+rm "$home/ran"
+login block:1
+if [ -r /proc/sys/kernel/random/boot_id ]; then [ -z "$(ran)" ] || fail "the same start of the machine" "$(ran)"; fi
+rm -f "$home/ran"
+# Another start of the machine: the note is from a start with another id.
+sed '2s/.*/another-start/' "$open" >"$open.new" && mv "$open.new" "$open"
+login block:2
+[ -z "$(ran)" ] || fail "the whole way" "another tab opened it: $(ran)"
+login block:1
+[ "$(ran | sed 's/ in .*//')" = "claude --continue" ] || fail "the whole way" "the login shell did not open the agent again: $(ran)"
+echo "ok (the whole way: started, the machine gone, and opened again by the tab's own login shell)"
