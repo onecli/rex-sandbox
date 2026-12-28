@@ -693,7 +693,7 @@ undo_work() {
   ) &
   [ -n "$N_HOSTED" ] && { rex_forget_tabs "$N_NAME"; "$REX" hosts remove "$N_NAME" >/dev/null 2>&1; }
   wait
-  rm -f "$(session_file "$N_NAME")" "$STATE/ssh.d/$N_NAME.conf" "$STATE/known_hosts.d/$N_NAME"
+  rm -f "$(session_file "$N_NAME")" "$STATE/sessions/$N_NAME.project" "$STATE/ssh.d/$N_NAME.conf" "$STATE/known_hosts.d/$N_NAME"
   rm -rf "$N_TMP"
 }
 
@@ -843,6 +843,8 @@ EOF
   fi
   # 6. The session's tab, on the Rex server here. The sandbox is kept when this fails: wake tries again.
   rsid=""
+  # Noted until the project's tab is open, so that a wake opens that one and not a plain shell.
+  [ "$tabs" = here ] && [ -n "$PROJECT" ] && : >"$STATE/sessions/$name.project"
   if [ "$tabs" = here ]; then
     hid=$(rex_host_id "$name" "$address")
     [ -n "$TAB_SID" ] && printf '  \342\200\246 your Rex connects to the sandbox (a few seconds)\n'
@@ -851,6 +853,7 @@ EOF
     elif rsid=$(rex_open_tab "$name" "$hid" "$TAB_SID" behind); then
       TAB_WID=${rsid#* } rsid=${rsid%% *}
       TAB_RSID=$rsid
+      rm -f "$STATE/sessions/$name.project"
       step "terminal open"
     else
       rsid=""
@@ -986,7 +989,9 @@ EOF
     elif [ -n "$here" ] && [ -n "${REX_BLOCK:-}" ]; then
       rex_tab_here "$hid" || die "$name is awake, but its terminal did not open here"
     else
-      rsid=$(rex_open_tab "$name" "$hid") || rsid=""
+      # The project's tab that "new" could not open. What it runs is in the sandbox already (project.json).
+      [ -f "$STATE/sessions/$name.project" ] && PROJECT=waiting
+      if rsid=$(rex_open_tab "$name" "$hid"); then rm -f "$STATE/sessions/$name.project"; else rsid=""; fi
     fi
     "$SELF" tabs --start
   fi
@@ -1057,7 +1062,7 @@ cmd_delete() {
   why=$(provider_delete "$id") || say "the sandbox $id could not be deleted (${why:-the provider refused}). Check your provider"
   use_rex && rex_forget_tabs "$name"
   use_rex && "$REX" hosts remove "$name" >/dev/null 2>&1
-  rm -f "$(session_file "$name")" "$STATE/sessions/$name.refused" "$STATE/ssh.d/$name.conf" "$STATE/known_hosts.d/$name"
+  rm -f "$(session_file "$name")" "$STATE/sessions/$name.refused" "$STATE/sessions/$name.project" "$STATE/ssh.d/$name.conf" "$STATE/known_hosts.d/$name"
   echo "$name is deleted"
 }
 

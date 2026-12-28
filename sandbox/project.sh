@@ -18,9 +18,22 @@ stop() {
   shell
 }
 
+# Whether a folder is a clone of the repository that was asked for, and not of another one of the same name.
+is_clone() {
+  local at
+  # As it was written down: "remote get-url" would answer with the rewrites of git's settings applied.
+  at=$(git -C "$1" config --local --get remote.origin.url 2>/dev/null) || return 1
+  at=${at%/} at=${at%.git}
+  case "$at" in *github.com[:/]*) ;; *) return 1 ;; esac
+  [ "$(printf '%s' "${at##*github.com[:/]}" | tr '[:upper:]' '[:lower:]')" = "$(printf '%s' "$repo" | tr '[:upper:]' '[:lower:]')" ]
+}
+
 if [ -n "$repo" ]; then
   dir=$HOME/${repo#*/}
-  if [ -d "$dir/.git" ]; then
+  # Something else has that name: owner-name then.
+  [ -e "$dir" ] && ! is_clone "$dir" && dir=$HOME/${repo%%/*}-${repo#*/}
+  if [ -e "$dir" ]; then
+    is_clone "$dir" || stop "$dir is there already and is not $repo"
     # It came with a saved image. The branch starts from what the repository is now.
     echo "  Updating $repo"
     cd "$dir" || stop "could not open $dir"
@@ -51,6 +64,7 @@ if [ -f "$C/custom.sh" ] && [ ! -f "$C/custom-done" ]; then
     [ -f "$C/custom-done" ] && break
     sleep 0.3
   done
+  [ -f "$C/custom-done" ] || stop "your own setup (custom.sh) is still running after three minutes, so $agent was not started. Its output is in /tmp/rex-sandbox-custom.log"
 fi
 hash -r
 command -v "$agent" >/dev/null 2>&1 || stop "$agent is not in this sandbox. Install it in ~/.config/rex-sandbox/custom.sh on your computer"
@@ -97,8 +111,14 @@ case "$agent" in
     claude ${task:+-- "$task"}
     ;;
   jcode)
-    [ -n "${REX_BLOCK:-}" ] && jcode_begin >/dev/null 2>&1 &
+    helper=""
+    if [ -n "${REX_BLOCK:-}" ]; then
+      jcode_begin >/dev/null 2>&1 &
+      helper=$!
+    fi
     jcode
+    # It may still be waiting to type the task, and must not type it into what runs here next.
+    [ -z "$helper" ] || { kill "$helper" && wait "$helper"; } 2>/dev/null
     ;;
 esac
 shell

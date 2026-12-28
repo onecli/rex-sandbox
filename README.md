@@ -115,7 +115,8 @@ blank to tell the agent yourself. From a shell it is `--repo`, `--agent` (`jcode
 - **jcode** has no option to start with a first message, and asks how to begin on a new machine. The tab answers
   that and types your task. That reads jcode's screen, so a new jcode could change it: the task is then not
   typed, and jcode waits for you.
-- **A repository that is already in your image** (`~/name`) is fetched and not cloned again.
+- **A repository that is already in your image** (`~/name`) is fetched and not cloned again. When another repository
+  has that folder, yours goes to `~/owner-name`.
 - The task goes to the sandbox through Boat and may be 8000 characters. Do not put a key in it.
 
 ### The Rex app

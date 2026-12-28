@@ -165,9 +165,39 @@ is "a shell only" "$(cat "$home/shell")" "$(pwd)"
 # A repository that came with a saved image starts the branch from what the repository is now.
 mkdir -p "$tmp/home-image/$c"
 "$git" clone -q "file://$tmp/remote/acme/web" "$tmp/home-image/web"
+"$git" -C "$tmp/home-image/web" remote set-url origin https://github.com/acme/web.git
 "$git" -C "$tmp/remote/acme/web" -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m second
-inside image "$(json acme/web shell '' true)"
+ln -s web "$tmp/remote/acme/web.git"
+inside image "$(json Acme/web shell '' true)"
 is "an image's clone is brought up to date" "$("$git" -C "$home/web" log -1 --format=%s)" second
+
+# Another repository of the same name in the image is neither used nor trusted.
+mkdir -p "$tmp/home-other/$c"
+"$git" init -q -b main "$tmp/home-other/web"
+"$git" -C "$tmp/home-other/web" remote add origin https://github.com/other/web
+inside other "$(json acme/web claude '' true)"
+is "another repository's folder is left alone" "$(sed -n 2p "$home/agent")" "$home/acme-web"
+is "and is not trusted" "$(jq -c '.projects | keys' "$home/.claude.json")" "[\"$home/acme-web\"]"
+
+# jcode is quit before it was ready: the task must not reach what runs in the tab next.
+mv "$tmp/bin/jcode" "$tmp/jcode.kept"
+printf '#!/bin/sh\nexit 0\n' >"$tmp/bin/jcode"
+chmod +x "$tmp/bin/jcode"
+inside quit "$(json acme/web jcode 'do it' true)"
+sleep 4
+[ ! -e "$home/typed" ] && [ ! -e "$home/pasted" ] || fail "jcode was quit" "the task was typed all the same"
+echo "ok (jcode was quit: the task is not typed later)"
+mv "$tmp/jcode.kept" "$tmp/bin/jcode"
+
+# Your own setup never finishes. (The wait is cut short here: sleep does nothing.)
+printf '#!/bin/sh\n' >"$tmp/bin/sleep"
+chmod +x "$tmp/bin/sleep"
+mkdir -p "$tmp/home-slow/$c"
+touch "$tmp/home-slow/$c/custom.sh"
+inside slow "$(json acme/web claude 'do it' true)"
+rm "$tmp/bin/sleep"
+[ ! -e "$home/agent" ] && grep -q 'still running after three minutes' "$home/out" || fail "a slow setup" "$(cat "$home/out")"
+echo "ok (a setup that does not finish is said, and starts no agent)"
 
 # ---- the plugin's questions
 
