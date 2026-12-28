@@ -205,8 +205,23 @@ is empty. A sandbox that fell asleep by itself and that you come back to an hour
 second way.
 
 A connection never wakes a sandbox by accident: ssh to a sleeping session is refused in a quarter of a second
-with `api-fix is asleep`. Only `wake` and the palette's **Open** wake it. With Rex 1.1 a sleeping session
-stays in your sidebar and its tab waits: clicking it does not wake the sandbox, **Open** does. In our tests
+with `api-fix is asleep`. Only `wake`, the palette's **Open** and Enter in the asleep tab wake it.
+
+**The asleep tab.** With Rex 1.1 a sleeping session stays in your sidebar. The Rex app shows its tabs as failed,
+because their host cannot be reached. About a minute after the sandbox stopped, which is when Rex notices, a tab
+opens in front of them that says `api-fix is asleep`. Press Enter in it: the sandbox wakes, your tab comes to the
+front and the asleep tab closes. In our tests that took 1 to 2 seconds after a sleep of a minute, with the agent
+still open. Close the asleep tab and it stays closed until the next sleep. The helper `rex-sandbox tabs` opens
+it, after asking the provider, so it does not show when only your own network is down. The app's **Retry** button
+does not wake a sandbox.
+
+**The agent after a long sleep.** On another machine its program is gone. For an agent that `rex-sandbox` started
+([a project](#open-it-in-a-project)), the tab opens the same conversation again: `claude --continue`, or
+`jcode --resume` with the newest conversation of the project. It waits for you and does not go on by itself. An
+agent you had quit stays quit, and one you started by hand is not opened again. 14 to 21 seconds in two tests
+on another machine. Other programs, such as a development server, are not started again, and `/tmp` is empty.
+
+Clicking a tab of a sleeping sandbox does not wake it. In our tests
 the tab was back and took typing 2.4 seconds after the wake started, with a program in it still counting.
 `wake` also opens a new tab in the session when you closed its last one.
 

@@ -106,6 +106,8 @@ if ! grep -q -F "$INCLUDE" "$HOME/.ssh/config"; then
   rm -f "$HOME/.ssh/config.rex-sandbox.tmp"
 fi
 
+# The helper that watches the tabs outlives an update. The old one ends here, and the reload starts the new one.
+pkill -u "$(id -u)" -f "$SHARE/bin/rex-sandbox-tabs.lua" >/dev/null 2>&1 || true
 if command -v rex >/dev/null 2>&1; then rex config reload >/dev/null 2>&1 || true; fi
 
 say "rex-sandbox is installed."

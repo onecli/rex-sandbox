@@ -6,7 +6,12 @@
 -- session that is a sandbox's (labelled with the name of a rex-sandbox host), it puts a terminal on the
 -- sandbox in the same place and closes the one on your computer. When the sandbox is asleep, the terminal
 -- put there instead runs "rex-sandbox wake <name> --here", which wakes it and then gives way to a terminal in
--- the sandbox. "rex-sandbox tabs" runs this script, with these arguments:
+-- the sandbox.
+--
+-- When a sandbox falls asleep, the Rex app shows its tabs as failed: their host cannot be reached. This script
+-- then opens one more tab in that session, on your computer, which says that the sandbox is asleep and wakes
+-- it when you press Enter ("rex-sandbox asleep <name>"). It closes that tab again once the sandbox is back.
+-- Nothing here wakes a sandbox by itself. "rex-sandbox tabs" runs this script, with these arguments:
 --
 --   state=<rex-sandbox's folder>  self=<the rex-sandbox command>  env=<its REX_SANDBOX_* variables, as JSON>
 --   icon=<the mark before a sandbox's session name, or nothing>
@@ -120,8 +125,8 @@ end
 rex.on("block_created", function(ctx, ev)
   if ev.host or ev.flavor ~= SHELL then return end
   -- The tabs rex-sandbox opens on this computer itself: New Session's, which shows the steps while the
-  -- sandbox is made, and the one that wakes a sandbox.
-  if ev.label and (ev.label:find("^Starting ") or ev.label:find("^Waking ")) then return end
+  -- sandbox is made, the one that wakes a sandbox and the one that says it is asleep.
+  if ev.label and (ev.label:find("^Starting ") or ev.label:find("^Waking ") or ev.label:find("^Asleep ")) then return end
   local name = session_label(ctx.session_id)
   local host_id = name and sandbox_hosts()[name]
   if not host_id then return end
@@ -136,15 +141,79 @@ rex.on("block_created", function(ctx, ev)
   if not ok then rex.log("warn", ("rex-sandbox: a tab in %s stays on this computer: %s"):format(name, tostring(err))) end
 end)
 
+-- The blocks of a session, and the name and host of the sandbox it belongs to, or nothing.
+local function sandbox_of(session_id)
+  local name = session_label(session_id)
+  local host_id = name and sandbox_hosts()[name]
+  if not host_id then return end
+  local list = rex.call("session.list_blocks", { session_id = session_id })
+  return name, host_id, list and list.blocks or {}
+end
+
+-- Sessions that were told their sandbox is asleep. Told once per sleep: a tab you closed stays closed.
+local told = {}
+
+-- A tab of this session lost its host. When the provider says the sandbox is asleep (and not only out of
+-- reach, as when your own network is down), open the tab that says so, in front: every other tab there is dead.
+local function fell_asleep(session_id)
+  if told[session_id] then return end
+  local name, host_id, blocks = sandbox_of(session_id)
+  if not name then return end
+  local after
+  for _, b in ipairs(blocks) do
+    if b.label == "Asleep " .. name then told[session_id] = true return end
+    if b.host == host_id and b.availability and b.availability.state == "unavailable" then after = b.block_id end
+  end
+  if not after or told[session_id] then return end
+  told[session_id] = true
+  local r = rex.exec({ SELF, "state", name }, { env = ENV, timeout = 10 })
+  if not (r and r.ok and r.stdout:match("^asleep")) then told[session_id] = nil return end
+  local res, err = rex.call("session.new_window", { session_id = session_id, focus = true, layout = { block = {
+    flavor = SHELL, label = "Asleep " .. name, options = { shell = "none", command = { SELF, "asleep", name }, env = ENV } } } })
+  if not res then
+    told[session_id] = nil
+    rex.log("warn", ("rex-sandbox: could not say that %s is asleep: %s"):format(name, tostring(err)))
+  end
+end
+
+-- A tab of this session has its host again: the tab that said it was asleep closes, and this one is in front.
+local function came_back(session_id, block_id)
+  local name, host_id, blocks = sandbox_of(session_id)
+  if not name then return end
+  told[session_id] = nil
+  local back = false
+  for _, b in ipairs(blocks) do
+    if b.block_id == block_id and b.host == host_id then back = true end
+  end
+  if not back then return end
+  for _, b in ipairs(blocks) do
+    if b.label == "Asleep " .. name then
+      rex.call("session.focus_block", { session_id = session_id, block_id = block_id })
+      rex.call("block.close", { session_id = session_id, block_id = b.block_id })
+    end
+  end
+end
+
+rex.on("block_availability_changed", function(ctx, ev)
+  if ev.availability and ev.availability.state == "unavailable" then fell_asleep(ctx.session_id)
+  else came_back(ctx.session_id, ev.block_id) end
+end)
+
 -- No sandbox's session on this server at two looks in a row, a minute apart: stop. The server's sessions may
 -- still be coming back when this starts, so the first look is a minute in.
 local empty = 0
 rex.every(60, function()
   local hosts = sandbox_hosts()
   local list = rex.call("session.list", {})
+  local any = false
   for _, s in ipairs(list and list.sessions or {}) do
-    if hosts[plain(s.label)] then empty = 0 return end
+    if hosts[plain(s.label)] then
+      any = true
+      -- One that was asleep before this script started, or whose provider did not answer the first time.
+      fell_asleep(s.session_id)
+    end
   end
+  if any then empty = 0 return end
   empty = empty + 1
   if empty >= 2 then rex.stop(0) end
 end)
