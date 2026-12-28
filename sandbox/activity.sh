@@ -23,11 +23,11 @@ quiet_command() {
     name=${what%% *}
     # Agents that remember.sh does not open again. In front and silent, they wait for you too.
     case "${name##*/}" in aider | amp | copilot | crush | droid | gemini | goose | kimi | vibe) continue ;; esac
-    # A shell in a shell waits for you, unless it runs something: a script, or -c.
+    # A shell in a shell waits for you, unless it runs something: a script, -c, or -s (a script from its input).
     case "${name##*/}" in
       bash | -bash | sh | -sh | dash | zsh | -zsh | fish | -fish)
         waits=1
-        for a in ${what#"$name"}; do case "$a" in -c | -[!-]*c) waits="" ;; -*) ;; *) waits="" ;; esac; done
+        for a in ${what#"$name"}; do case "$a" in -c | -s | -[!-]*[cs]) waits="" ;; -*) ;; *) waits="" ;; esac; done
         [ -z "$waits" ] || continue
         ;;
     esac

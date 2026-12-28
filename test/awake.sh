@@ -55,6 +55,8 @@ hold "a shell in a shell waits, and one that runs something does not" '
   for w in bash "bash -l" -zsh "/bin/sh -i" "bash --norc"; do front now run "$w"; round 20; is ""; done
   front now run "bash test/all.sh"; round 20; is command:bash
   front now run "sh -c make"; round 20; is command:sh
+  front now run "bash -s"; round 20; is command:bash
+  front now run "bash -ls"; round 20; is command:bash
   front now run "bash -lc make"; round 20; is command:bash'
 hold "a visit that is over before the next round, whichever end closed first" '
   echo "TIME-WAIT 0 0 10.0.0.5:51000 10.0.0.5:4100" >"$T/conns"
