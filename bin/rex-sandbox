@@ -2,6 +2,10 @@
 # rex-sandbox: each Rex session in its own cloud sandbox, with one OneCLI session and no keys inside.
 #
 #   rex-sandbox new [name]       make a sandbox, connect it to your vault, open a Rex session in it
+#     --repo <owner/name>          open it in this repository, on a new branch with the session's name
+#     --agent <jcode|claude|shell> start this agent there
+#     --task <text>                and give it this to do
+#   rex-sandbox projects         the repositories of your settings (REPOS)
 #   rex-sandbox list             your sandbox sessions and whether each is awake
 #   rex-sandbox wake <name>      wake a sleeping sandbox and learn where it is now
 #   rex-sandbox sleep <name>     stop a sandbox. Its disk is kept and it costs nothing while stopped
@@ -11,7 +15,7 @@
 #   rex-sandbox tabs [--start]   (started by the plugin) keep every terminal of a sandbox's session in it
 #   rex-sandbox state <name>     awake, asleep, starting or gone, as the provider says
 #
-# Add --json to new, list and wake for one JSON answer on standard output.
+# Add --json to new, list, wake and projects for one JSON answer on standard output.
 # Settings come from flags, then REX_SANDBOX_* variables, then ~/.config/rex-sandbox/config (KEY=value lines).
 umask 077
 export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
@@ -33,7 +37,7 @@ mkdir -p "$STATE/sessions" "$STATE/ssh.d" "$STATE/known_hosts.d"
 if [ -f "$STATE/config" ]; then
   while IFS='=' read -r k v; do
     case "$k" in
-      VAULT | SERVICES | SIZE | IDLE_MINUTES | CLOSE_MINUTES | IMAGE | CUSTOM | ONECLI | REX | KIND | PROVIDER | BOAT_ENVIRONMENT | TABS | LOADER | ICON)
+      VAULT | SERVICES | SIZE | IDLE_MINUTES | CLOSE_MINUTES | IMAGE | CUSTOM | ONECLI | REX | KIND | PROVIDER | BOAT_ENVIRONMENT | TABS | LOADER | ICON | REPOS | AGENT)
         # An empty ICON means no mark, so REX_SANDBOX_ICON= wins over the file as any set variable does.
         [ "$k" = ICON ] && [ -n "${REX_SANDBOX_ICON+set}" ] && continue
         eval "cur=\${REX_SANDBOX_$k:-}"
@@ -166,8 +170,10 @@ EOF
     fi
   fi
   # Made at the size the app draws at (rex_tab_size), or the app draws it 80 columns wide.
-  layout=$(jq -cn --arg h "$hid" --argjson z "$(z=$(rex_tab_size); echo "${z:-null}")" \
-    '{block: ({flavor: "com.superlogical.terminal.shell", host: $h} + (if $z then {options: {size: $z}} else {} end))}')
+  # With a project (PROJECT, only while "new" runs) the tab starts sandbox/project.sh, else the login shell.
+  layout=$(jq -cn --arg h "$hid" --argjson z "$(z=$(rex_tab_size); echo "${z:-null}")" --arg c "${PROJECT:+$PROJECT_RUN}" \
+    '((if $z then {size: $z} else {} end) + (if $c != "" then {shell: "none", command: ["/bin/bash", "-lc", $c]} else {} end)) as $o
+    | {block: ({flavor: "com.superlogical.terminal.shell", host: $h} + (if ($o | length) > 0 then {options: $o} else {} end))}')
   t0=$(now_ms)
   while :; do
     if [ -n "$sid" ]; then
@@ -305,7 +311,7 @@ start_vault_session() { # name dir
 # HAND_WHY.
 HAND_SID="" HAND_WHY=""
 hand_over() { # name id dir [tabs]
-  local name=$1 id=$2 dir=$3 tabs=${4:-sandbox} api apienv="" ct
+  local name=$1 id=$2 dir=$3 tabs=${4:-sandbox} api apienv="" ct run=""
   HAND_SID="" HAND_WHY=""
   wait "$VS_PID" 2>/dev/null
   HAND_SID=$(jq -r '.id // empty' "$dir/session.json" 2>/dev/null)
@@ -316,6 +322,7 @@ hand_over() { # name id dir [tabs]
     printf '%s' "$api" | grep -Eq '^https?://[A-Za-z0-9._:/-]+$' || { HAND_WHY="OneCLI answered an API address I do not trust: $api"; return 1; }
     apienv="ONECLI_API_HOST=$api"
   fi
+  [ -z "$PROJECT" ] || run=" -- /bin/bash -lc '$PROJECT_RUN'"
   ct=$(jq -j '.token // empty' "$dir/session.json" |
     openssl pkeyutl -encrypt -pubin -inkey "$dir/box.pub" -pkeyopt rsa_padding_mode:oaep 2>/dev/null |
     base64 | tr -d '\n')
@@ -353,7 +360,7 @@ rm -f \$C/rex-sessions-left
 if [ \"\${n:-0}\" = 0 ] && [ $tabs = sandbox ]; then
   n=0
   for i in 1 2 3 4 5 6 7 8 9 10 11 12; do
-    rex new $name >/dev/null 2>&1 && { n=1; break; }
+    rex new $name$run >/dev/null 2>&1 && { n=1; break; }
     sleep 0.25
   done
   [ \$n = 1 ] || { echo 'Rex could not open a session'; exit 5; }
@@ -361,6 +368,67 @@ fi
 until [ -f \$C/setup-ok ] || [ -f \$C/setup-failed ]; do sleep 0.03; done
 [ -f \$C/setup-failed ] && { cat \$C/setup-failed; exit 3; }
 echo ok" >"$dir/reply" || { HAND_WHY="the sandbox could not be connected: $(tail -3 "$dir/reply" 2>/dev/null | tr '\n' ' ')"; return 1; }
+}
+
+# ------------------------------------------------------------------------------------------------ project
+
+# What a new session opens in, as one line of JSON (see project_json), or nothing for a plain shell. It goes
+# into the sandbox as a file, and the session's first tab runs sandbox/project.sh, which reads it: the clone,
+# the branch and the agent are the tab's own work, so they cost "new" no time and the tab shows them.
+PROJECT=""
+# shellcheck disable=SC2016 # $HOME is the sandbox's
+PROJECT_RUN='exec bash "$HOME/.config/rex-sandbox/project.sh"'
+
+# REPOS, one repository a line.
+repos() { printf '%s' "${REX_SANDBOX_REPOS:-}" | tr ', ' '\n\n' | grep -E '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$'; }
+
+# A repository as owner/name. Taken: owner/name, its address at GitHub, or the name alone of one in REPOS.
+full_repo() {
+  local r=${1#https://github.com/} found
+  r=${r%/} r=${r%.git}
+  case "$r" in
+    */*) ;;
+    *)
+      found=$(repos | awk -F/ -v n="$r" 'tolower($2) == tolower(n)')
+      [ -n "$found" ] || die "no repository named $r in REPOS. Give it as owner/name"
+      [ "$(printf '%s\n' "$found" | wc -l)" -eq 1 ] || die "more than one repository in REPOS is named $r. Give it as owner/name"
+      r=$found
+      ;;
+  esac
+  printf '%s' "$r" | grep -Eq '^[A-Za-z0-9_-][A-Za-z0-9_.-]*/[A-Za-z0-9_-][A-Za-z0-9_.-]*$' || die "not a GitHub repository: $1"
+  printf '%s' "$r"
+}
+
+# Sets PROJECT from --repo, --agent and --task. AGENT in the settings counts only with a repository, so that a
+# session without one stays the plain shell it was. "trusted" is a repository named in REPOS: Claude Code asks
+# whether to trust a folder, and is told yes for those only.
+project_json() { # name repo agent task
+  local name=$1 repo=$2 agent=$3 task=$4 trusted=false
+  PROJECT=""
+  [ -z "$repo" ] || repo=$(full_repo "$repo") || exit 1
+  [ -n "$agent" ] || { [ -z "$repo$task" ] || agent=${REX_SANDBOX_AGENT:-shell}; }
+  case "$agent" in
+    "" | jcode | claude | shell) ;;
+    *) die "the agent is jcode, claude or shell, not $agent" ;;
+  esac
+  [ -z "$task" ] || [ "$agent" != shell ] || die "a task needs an agent: --agent jcode or --agent claude"
+  # It travels in the first command, which has to stay small.
+  [ "${#task}" -le 8000 ] || die "the task is over 8000 characters. Put it in the repository or an issue, and name that"
+  [ -n "$repo" ] || [ "${agent:-shell}" != shell ] || return 0
+  [ -n "$repo" ] && repos | grep -Fxiq -- "$repo" && trusted=true
+  PROJECT=$(jq -cn --arg r "$repo" --arg b "$name" --arg a "$agent" --arg t "$task" --argjson k "$trusted" \
+    '{repo: $r, branch: $b, agent: $a, task: $t, trusted: $k}')
+}
+
+# The repositories and the agent of the settings, for the plugin's questions.
+cmd_projects() {
+  local list
+  list=$(repos | awk '!seen[tolower($0)]++')
+  if [ "${1:-}" = --json ]; then
+    jq -cn --arg l "$list" --arg a "${REX_SANDBOX_AGENT:-shell}" '{repos: ($l | split("\n") | map(select(. != ""))), agent: $a}'
+  else
+    printf '%s\n' "${list:-No repositories yet. Add a line to $STATE/config: REPOS=owner/name,owner/other}"
+  fi
 }
 
 # ---------------------------------------------------------------------------------------------------- new
@@ -397,6 +465,10 @@ pack_files() { # dir
   if [ -n "$CUSTOM" ]; then
     cp "$CUSTOM" "$home/$c/custom.sh" || return 1
     list+=("$c/custom.sh")
+  fi
+  if [ -n "$PROJECT" ]; then
+    lean "$ROOT/sandbox/project.sh" >"$home/$c/project.sh" && printf '%s\n' "$PROJECT" >"$home/$c/project.json" || return 1
+    list+=("$c/project.sh" "$c/project.json")
   fi
   if [ -s "$dir/current" ]; then
     cp "$dir/current" "$home/$c/current" || return 1
@@ -440,7 +512,7 @@ first_visit() { # id dir
 mkdir -p \$C
 if ! pgrep -f \"bash \$C/setup.sh\" >/dev/null; then
   # Nothing from an earlier run (a saved image) may pass for this run's answer.
-  rm -f \$C/setup-ok \$C/setup-failed \$C/sandbox-id \$C/current
+  rm -f \$C/setup-ok \$C/setup-failed \$C/sandbox-id \$C/current \$C/custom-done \$C/project.json
   base64 -d | tar -xzf - -C \$HOME || { echo 'the files from your computer could not be unpacked'; exit 3; }
   chmod 700 \$HOME/.ssh
   setsid nohup bash \$C/setup.sh >/dev/null 2>&1 </dev/null &
@@ -475,7 +547,8 @@ step() {
 }
 
 # A list of strings as a JSON array. Options travel as data: jq would read a --vault of its own.
-json_args() { if [ $# -eq 0 ]; then echo '[]'; else printf '%s\0' "$@" | jq -Rsc 'split("\u0000") | .[:-1]'; fi; }
+# The x ends the input, and is taken off again: jq 1.6 drops a NUL at the very end, and newer ones keep it.
+json_args() { if [ $# -eq 0 ]; then echo '[]'; else { printf '%s\0' "$@"; printf x; } | jq -Rsc 'split("\u0000") | .[:-1]'; fi; }
 
 # New Session from the plugin, with Rex 1.1: make the session here first, with one tab that runs the rest of
 # "new" (with --tab-of), and answer at once, so the app goes to it and shows the steps while they happen. The
@@ -637,7 +710,7 @@ undo_new() {
 }
 
 cmd_new() {
-  local name="" id="" tmp ipid state host port lock sock address i why tabs hid rsid tpid in_tab=""
+  local name="" id="" tmp ipid state host port lock sock address i why tabs hid rsid tpid in_tab="" repo="" agent="" task=""
   local pass=()
   while [ $# -gt 0 ]; do
     case "$1" in
@@ -650,6 +723,9 @@ cmd_new() {
       --idle) IDLE_MINUTES=$2; pass+=("$1" "$2"); shift ;;
       --image) export REX_SANDBOX_IMAGE=$2; pass+=("$1" "$2"); shift ;;
       --custom) CUSTOM=$2; pass+=("$1" "$2"); shift ;;
+      --repo) repo=$2; pass+=("$1" "$2"); shift ;;
+      --agent) agent=$2; pass+=("$1" "$2"); shift ;;
+      --task) task=$2; pass+=("$1" "$2"); shift ;;
       -*) die "unknown option $1" ;;
       *) name=$1 ;;
     esac
@@ -670,6 +746,7 @@ cmd_new() {
   [ -z "$CUSTOM" ] || [ "$(wc -c <"$CUSTOM")" -le 64000 ] || die "the custom setup file $CUSTOM is over 64 KB. Let it download what it needs"
   need jq openssl ssh nc base64 tar gzip
   command -v "$ONECLI" >/dev/null 2>&1 || die "the onecli command is missing. See https://onecli.sh"
+  project_json "$name" "$repo" "$agent" "$task"
   if [ -n "$in_tab" ] && [ -z "$TAB_SID" ] && [ "$(host_tabs_probe)" = yes ]; then
     start_in_tab "$name" ${pass[@]+"${pass[@]}"}
     return
@@ -1150,7 +1227,8 @@ case "$cmd" in
   connect) cmd_connect "$@" ;;
   state) have_session "${1:-}" && provider_info "$(field "$1" id)" | cut -d' ' -f1 ;;
   tabs) cmd_tabs "$@" ;;
+  projects) cmd_projects "$@" ;;
   doctor) cmd_doctor "$@" ;;
-  help | -h | --help) sed -n '2,15p' "$SELF" | sed 's/^# \{0,1\}//' ;;
+  help | -h | --help) sed -n '2,19p' "$SELF" | sed 's/^# \{0,1\}//' ;;
   *) die "unknown command $cmd. Try: rex-sandbox help" ;;
 esac

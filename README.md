@@ -63,13 +63,14 @@ In Rex, open the command palette (Shift+Cmd+P on a Mac) and type `sandbox`:
 
 | Action | What it does |
 |---|---|
-| **Sandbox: New Session** | Asks for a name, makes the sandbox, connects it to your vault, opens it |
+| **Sandbox: New Session** | Asks for a name, makes the sandbox, connects it to your vault, opens it. With [your projects](#open-it-in-a-project) set it also asks which one, which agent and what to do |
 | **Sandbox: Sessions…** | Your sessions with their state. Pick one to open it, put it to sleep or delete it |
 
 Or from a shell:
 
 ```sh
 rex-sandbox new api-fix          # make a session
+rex-sandbox new api-fix --repo acme/api --agent claude --task "Fix the login redirect"   # in a project
 rex-sandbox list                 # your sessions: awake, asleep, busy or gone
 rex-sandbox wake api-fix         # wake it. Also mends a session that stopped connecting or lost its vault
 rex-sandbox sleep api-fix        # stop it now. Its disk is kept
@@ -78,15 +79,44 @@ ssh api-fix.rex-sandbox          # plain ssh works too
 rex-sandbox doctor               # check the setup, and list leftovers
 ```
 
-`new`, `list` and `wake` take `--json`.
+`new`, `list`, `wake` and `projects` take `--json`.
 
 With Rex 1.1 and later a session is a session of your own Rex server, with the sandbox's name, and its tab
 runs in the sandbox, so the `rex` command reaches it like any session of yours. With Rex 1.0 the session is
 on the sandbox's Rex server, which is a Rex host with the session's name:
 `rex -S api-fix ls`, `rex -S api-fix send -s api-fix 'make test'`.
 
-The actions can be run from a script: `rex do sandbox_new name=api-fix`, and `rex do sandbox_sessions
+The actions can be run from a script: `rex do sandbox_new name=api-fix` (also with `repo=`, `agent=` and
+`task=`), and `rex do sandbox_sessions
 name=api-fix` opens that session, waking it first, with no picker. For a list: `rex-sandbox list --json`.
+
+### Open it in a project
+
+Name your repositories and your agent once, in `~/.config/rex-sandbox/config`:
+
+```
+REPOS=acme/web,acme/api
+AGENT=jcode
+```
+
+**Sandbox: New Session** then asks for the project, a name, the agent and a task. The session's tab clones the
+repository, makes a branch with the session's name and starts the agent in it with your task. Leave the task
+blank to tell the agent yourself. From a shell it is `--repo`, `--agent` (`jcode`, `claude` or `shell`) and
+`--task`. `--repo` takes `owner/name`, or the name alone of a repository in `REPOS`.
+
+- **The clone runs in the tab, once the session is there,** so you see it. When it fails, the tab says so, shows
+  your task again and leaves you in a shell. Quit the agent and you are in a shell in the project.
+- **Private repositories** are reached through your vault, so it needs a GitHub service that can read them.
+- **Nothing is pushed.** The branch is in the sandbox only, until you or the agent push it.
+- **The agent has to be there.** A Boat sandbox has `claude`. Install `jcode` in your
+  [own setup](#your-own-setup): the tab waits for that script before it starts the agent.
+- **Claude Code asks whether you trust a new folder.** For a repository named in `REPOS` the answer is given for
+  you. For any other one it asks.
+- **jcode** has no option to start with a first message, and asks how to begin on a new machine. The tab answers
+  that and types your task. That reads jcode's screen, so a new jcode could change it: the task is then not
+  typed, and jcode waits for you.
+- **A repository that is already in your image** (`~/name`) is fetched and not cloned again.
+- The task goes to the sandbox through Boat and may be 8000 characters. Do not put a key in it.
 
 ### The Rex app
 
@@ -220,6 +250,9 @@ require("rex_sandbox").setup{
 | `size` | `--size` | `SIZE` | `small` |
 | `image` | `--image` | `IMAGE` | a plain sandbox |
 | `custom` | `--custom` | `CUSTOM` | `~/.config/rex-sandbox/custom.sh` when it exists |
+| | `--repo` | `REPOS` (the ones to choose from) | none: a plain sandbox |
+| | `--agent` | `AGENT` | `shell`. `AGENT` counts only with a repository or a task |
+| | `--task` | | none |
 | | | `BOAT_ENVIRONMENT` | `rex-sandbox`, made for you |
 | | | `KIND` | `claude` (the agent OneCLI sets the session up for) |
 | | | `TABS` | `auto`: the tab on your computer's Rex when it is 1.1 or later. `sandbox`: the 1.0 way |

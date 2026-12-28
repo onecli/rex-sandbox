@@ -134,7 +134,7 @@ function M.setup(opts)
     end
   end
 
-  local function new_session(name)
+  local function new_session(name, project)
     -- --in-tab: with Rex 1.1 the helper makes the session at once, with a tab that shows the steps, and answers
     -- with it, so the app goes there while the sandbox is made. With an older Rex it is the same as without.
     local args = { "new" }
@@ -142,9 +142,64 @@ function M.setup(opts)
     args[#args + 1] = "--json"
     args[#args + 1] = "--in-tab"
     for _, f in ipairs(new_flags()) do args[#args + 1] = f end
+    for _, key in ipairs({ "repo", "agent", "task" }) do
+      local value = project and project[key]
+      if value and value ~= "" then
+        args[#args + 1] = "--" .. key
+        args[#args + 1] = value
+      end
+    end
     local res = run(args, 28, "Nothing was left behind. Try again.")
     show(res.name, res)
     return res
+  end
+
+  -- New Session's questions. With no repositories in the settings (REPOS) it is the name alone. Otherwise the
+  -- project, the name, the agent and the task. Leaving any of them makes nothing.
+  local AGENTS = {
+    { id = "jcode", title = "jcode", icon = "sparkles" },
+    { id = "claude", title = "Claude Code", icon = "sparkles" },
+    { id = "shell", title = "No agent", subtitle = "A shell in the project", icon = "terminal" },
+  }
+  local function ask_new()
+    local projects = run({ "projects", "--json" }, 10)
+    local project = {}
+    if #(projects.repos or {}) > 0 then
+      local items = {}
+      for _, r in ipairs(projects.repos) do
+        items[#items + 1] = { id = r, title = r:match("/(.+)$") or r, subtitle = r, icon = "folder" }
+      end
+      items[#items + 1] = { id = "__other__", title = "Another repository…", subtitle = "Type owner/name", icon = "plus" }
+      items[#items + 1] = { id = "__none__", title = "No project", subtitle = "A plain sandbox", icon = "terminal" }
+      local choice = rex.ui.pick{ title = "Project", placeholder = "Filter projects", items = items }
+      if not choice then return end
+      if choice == "__other__" then
+        choice = rex.ui.input{ title = "Repository", placeholder = "owner/name" }
+        if not choice or trim(choice) == "" then return end
+        choice = trim(choice)
+      end
+      if choice ~= "__none__" then project.repo = choice end
+    end
+
+    local name = rex.ui.input{ title = "Session name", placeholder = project.repo
+      and "Also the branch's name. For example: api-fix. Leave blank for a random name"
+      or "For example: api-fix. Leave blank for a random name" }
+    if name == nil then return end
+    if not project.repo then return new_session(name) end
+
+    -- The agent of the settings (AGENT) comes first.
+    local agents = {}
+    for _, a in ipairs(AGENTS) do
+      if a.id == projects.agent then table.insert(agents, 1, a) else agents[#agents + 1] = a end
+    end
+    project.agent = rex.ui.pick{ title = "Agent", placeholder = "Who works on it", items = agents }
+    if not project.agent then return end
+    if project.agent ~= "shell" then
+      project.task = rex.ui.input{ title = "Task", placeholder = "What to do. Leave blank to tell it yourself" }
+      if project.task == nil then return end
+      project.task = trim(project.task)
+    end
+    return new_session(name, project)
   end
 
   -- Opening always goes through wake, also for a session that is awake: wake is what notices a vault session
@@ -166,17 +221,14 @@ function M.setup(opts)
     name = PREFIX .. "new",
     title = TITLE .. "New Session",
     category = cfg.category,
-    keywords = "sandbox cloud boat onecli vault create box",
+    keywords = "sandbox cloud boat onecli vault create box project repo agent task",
     -- Optional (the ?): Rex marks a plain "string" required, and the app leaves an action with a required
-    -- argument out of its command palette.
-    args = { name = "string?" },
+    -- argument out of its command palette. With any of them given it asks nothing.
+    args = { name = "string?", repo = "string?", agent = "string?", task = "string?" },
     run = function(ctx, args)
-      local name = args and args.name
-      if name == nil then
-        name = rex.ui.input{ title = "Session name", placeholder = "For example: api-fix. Leave blank for a random name" }
-        if name == nil then return end
-      end
-      return new_session(name)
+      args = args or {}
+      if args.name == nil and args.repo == nil and args.agent == nil and args.task == nil then return ask_new() end
+      return new_session(args.name, args)
     end,
   }
 
@@ -208,11 +260,7 @@ function M.setup(opts)
       local choice = rex.ui.pick{ title = "Sandbox sessions", placeholder = "Filter sessions", items = items }
       if not choice then return end
 
-      if choice == "__new__" then
-        local name = rex.ui.input{ title = "Session name", placeholder = "Leave blank for a random name" }
-        if name == nil then return end
-        return new_session(name)
-      end
+      if choice == "__new__" then return ask_new() end
 
       local s = by_name[choice] or {}
       local action = rex.ui.pick{
