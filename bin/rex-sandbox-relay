@@ -58,6 +58,9 @@ sub again { $!{EAGAIN} || $!{EWOULDBLOCK} || $!{EINTR} }
 
 my ($SILENT, $QUIET) = (3, 10);
 my ($unanswered, $heard, $asking, $answer, $asked) = (0, time, undef, "", 0);    # since when, and the question under way
+my $asker;
+# A question that is still under way does not hold up the end: perl would wait for it.
+END { if ($asking) { local $?; kill "KILL", $asker; close $asking } }
 while (1) {
   exit 0 if !$box_open && !length $down;
   my ($r, $w) = ("", "");
@@ -72,7 +75,7 @@ while (1) {
     my $due = $unanswered && $now - $unanswered >= $SILENT ? $asked + $SILENT : ($heard > $asked ? $heard : $asked) + $QUIET;
     if (!$asking && $now >= $due) {
       ($asked, $answer) = ($now, "");
-      open($asking, "-|", @ask) or undef $asking;
+      $asker = open($asking, "-|", @ask) or undef $asking;
     }
     $wait = 1;
   }

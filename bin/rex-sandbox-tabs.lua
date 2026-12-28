@@ -192,12 +192,20 @@ local function settle(session_id, view, to)
   end
 end
 
--- What is open in each terminal: <block> = "claude". Asked while its sandbox is awake, for the note's icon.
-local programs = {}
+-- What is open in each terminal: <block> = "claude". Asked while its sandbox is awake, for the note's icon. On
+-- disk too, because this script starts again now and then, and a sandbox that sleeps cannot be asked.
+local known = {}
+local function programs_of(name, session_id)
+  local file = pairs_file(name, session_id):gsub("%.asleep$", ".programs")
+  known[file] = known[file] or read_pairs(file)
+  return known[file], file
+end
 local SHELLS = { bash = true, zsh = true, sh = true, fish = true, dash = true, login = true }
 local function ask_programs(session_id)
   local name, host_id, blocks = sandbox_of(session_id)
   if not name then return end
+  local programs, file = programs_of(name, session_id)
+  local changed = false
   for _, b in ipairs(blocks) do
     if b.host == host_id and b.window_id and not b.availability then
       local p = rex.call("block.method", { session_id = session_id, block_id = b.block_id, method = "process" })
@@ -205,15 +213,17 @@ local function ask_programs(session_id)
       -- No answer changes nothing: it may be on its way to sleep.
       if f then
         local label = tostring(f.script or f.argv0 or f.name or ""):match("([%w._-]+)$")
-        programs[b.block_id] = label and not SHELLS[(label:gsub("^-", ""))] and label:sub(1, 1) ~= "-" and label or nil
+        local now = label and not SHELLS[(label:gsub("^-", ""))] and label:sub(1, 1) ~= "-" and label or nil
+        if programs[b.block_id] ~= now then programs[b.block_id], changed = now, true end
       end
     end
   end
+  if changed then write_pairs(file, programs) end
 end
 
-local function note_block(name, block_id)
+local function note_block(name, program)
   return { block = { flavor = SHELL, label = "Asleep " .. name,
-    options = { shell = "none", command = { SELF, "asleep", name, programs[block_id] }, env = ENV } } }
+    options = { shell = "none", command = { SELF, "asleep", name, program }, env = ENV } } }
 end
 
 -- Put a note in the place of each terminal in <dead>. The pair is on disk before the terminal is taken out.
@@ -240,7 +250,7 @@ local function put_notes(session_id, name, dead, blocks, notes, file)
       local res
       res, err = rex.call("session.new_split", {
         session_id = session_id, anchor_id = b.block_id, direction = "horizontal", side = "after", focus = false,
-        layout = note_block(name, b.block_id),
+        layout = note_block(name, (programs_of(name, session_id))[b.block_id]),
       })
       note = res and res.block_ids and res.block_ids[1]
     end
