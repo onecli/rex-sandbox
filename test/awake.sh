@@ -31,7 +31,7 @@ chmod +x "$tmp/bin/"*
 hold() {
   # shellcheck disable=SC2016
   env T="$tmp" C="$tmp" BOOT_ID="$tmp/boot" HERE="$here" PATH="$tmp/bin:$PATH" "$new" -c '
-    . "$HERE/sandbox/activity.sh"
+    . "$HERE/providers/boat/visits.sh"; . "$HERE/sandbox/activity.sh"
     now=100000 busy=100000
     : >"$T/conns"; : >"$T/open"
     conn() { grep -v " $1 $2 " "$T/conns" >"$T/c"; echo "ESTAB 0 0 $1 $2 cubic bytes_received:$3 x" >>"$T/c"; mv "$T/c" "$T/conns"; }

@@ -592,8 +592,12 @@ Host…**, a phone, and how a particular coding agent's idle screen looks to the
 
 [`providers/boat.sh`](providers/boat.sh) is the whole of what rex-sandbox asks from Boat on your computer:
 ten small functions, listed at the top of the file. Write a file beside it with the same functions and set
-`PROVIDER=<its name>`. The watcher inside the sandbox calls the provider in three functions at the top of
-[`sandbox/rex-sandbox-watch`](sandbox/rex-sandbox-watch).
+`PROVIDER=<its name>`. What a sandbox asks from Boat about itself is in the folder beside it:
+[`providers/boat/inside.sh`](providers/boat/inside.sh) (its id, stop, the stop timer) and, optional,
+[`providers/boat/visits.sh`](providers/boat/visits.sh) (who uses a demo's link). The setting counts for every
+session: sessions at two providers at the same time are not supported. The sandbox has to be a Linux machine
+with systemd that you reach over ssh. Boat is the only provider so far. `test/provider.sh` checks with a pretend one that nothing
+else names Boat.
 
 ## Develop
 
@@ -603,9 +607,10 @@ sh test/install.sh                                                   # the insta
 sh test/relay.sh                                                     # the relay, against a service on this computer
 sh test/pack.sh                                                      # the first command: what is sent, and its size
 sh test/failed.sh                                                    # a sandbox that is not made: the environment, try again, close
+sh test/provider.sh                                                  # another provider, a pretend one, with no Boat anywhere
 sh test/icon.sh                                                      # the mark before a session's name, and finding the session under any mark
 rex do test/smoke.lua plugin=$PWD/rex_sandbox.lua action=sessions    # one action, prompts answered by arguments
-shellcheck -S warning bin/rex-sandbox examples/custom.sh install.sh providers/*.sh sandbox/setup.sh sandbox/rex-sandbox-watch test/*.sh
+shellcheck -S warning bin/rex-sandbox examples/custom.sh install.sh providers/*.sh providers/*/*.sh sandbox/setup.sh sandbox/rex-sandbox-watch test/*.sh
 ```
 
 Every pull request into `main` runs the same checks in CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)):
