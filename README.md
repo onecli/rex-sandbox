@@ -479,10 +479,14 @@ kept Rex 1.0.1 as their own server, and that was enough for them.
   4 seconds in: within a second nothing of it was left at Boat, OneCLI, the Rex server or this computer.
   `REX_SANDBOX_LOADER=plain`, given as a variable only, reached the tab and showed the lines. Also seen,
   with a stand-in for the making: a phone's 46 by 44 and an 80 by 24 tab. The door used 2.8 seconds of CPU
-  in 12 seconds, 12 MB of memory, and wrote 88 KB a second to the tab. The pixel scene that replaced the
-  door on 28 December was seen with a stand-in for the making only (142 by 47, a phone's 46 by 44, and a failure),
-  in a terminal of our own that draws the sextant characters: not yet live in the Rex app, where it writes
-  about 180 KB a second to the tab.
+  in 12 seconds, 12 MB of memory, and wrote 88 KB a second to the tab. The scene that replaced the door
+  (28 December, a Mac, Rex server 1.1.0-preview.4): a session made live in 4.8 seconds with the four steps
+  and their times, "is ready", and the sandbox's tab left in the session. A vault that does not exist: the
+  cross on the second step, OneCLI's reason, "sandbox … deleted" and "Nothing was left behind". In both the
+  app was on another session, so the tab stayed 80 by 24 and showed the words alone. A Rex terminal made at
+  142 by 47 held the scene as 47 rows of 142 cells, each sextant one cell wide. Not seen yet: the scene as the
+  Rex app draws it. It was looked at only in a terminal of our own (142 by 47, a phone's 46 by 44, a failure,
+  `blocks`, and a tab growing from 80 by 24 in the middle of a run), where it writes about 175 KB a second.
 - **New terminals in a sandbox's session** (27 December, the same server, terminals made through the API
   with no host, as the app's New Tab makes them): a new tab and a split were on the sandbox 0.5 to 0.7
   seconds after they were made (0.2 seconds before the provider was asked first), in the same window and
