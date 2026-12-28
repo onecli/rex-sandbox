@@ -1,5 +1,5 @@
 #!/bin/sh
-# A sandbox that falls asleep: the tab that says so and wakes it (bin/rex-sandbox-tabs.lua, rex-sandbox asleep),
+# A sandbox that falls asleep: the note that says so and wakes it (bin/rex-sandbox-tabs.lua, rex-sandbox asleep),
 # and the agent whose conversation is opened again on another machine (sandbox/project.sh --resume). Rex's server,
 # the sandbox and the agents are pretend ones. Makes no sandbox, reaches nothing outside and changes nothing in
 # your own config.
@@ -15,16 +15,37 @@ fail() {
   exit 1
 }
 
-# ---- when the tab opens and closes
+# ---- when the note comes and goes
 
 # tabs <case> <Lua that plays the events and checks what was asked of Rex>. The helper runs with a pretend
 # Rex: session s1 is api-fix's, with one terminal t1 on its host, in the tab w1. "provider" is what rex-sandbox state answers.
 tabs() {
+  rm -rf "$tmp/sessions" && mkdir -p "$tmp/sessions"
   cat >"$tmp/init.lua" <<EOF
-local on, every, opened, closed, focused, zoomed, asked, active = {}, nil, {}, {}, nil, nil, 0, "w1"
+local on, every, opened, closed, asked, active = {}, nil, {}, {}, 0, "w1"
 local provider = "asleep"
 local t1 = { block_id = "t1", label = "shell", host = "h1", window_id = "w1" }
 local blocks = { t1 }
+-- The pane with the focus and the enlarged one, by tab.
+local focus, zoom = { w1 = "t1" }, {}
+local function tab_of(id) for _, o in ipairs(blocks) do if o.block_id == id then return o.window_id end end end
+-- A pane that leaves its tab has neither the focus nor the size of the tab any more.
+local function leave(id)
+  for _, o in ipairs(blocks) do
+    if o.block_id == id and o.window_id then
+      if zoom[o.window_id] == id then zoom[o.window_id] = nil end
+      if focus[o.window_id] == id then focus[o.window_id] = nil end
+      o.window_id = nil
+    end
+  end
+end
+local function panes(w)
+  local t = {}
+  for _, o in ipairs(blocks) do if o.window_id == w then t[#t + 1] = o.block_id end end
+  table.sort(t)
+  return table.concat(t, " ")
+end
+local refuse = false
 local label = "⛵ api-fix"
 local fake = {
   args = { state = "$tmp", self = "rex-sandbox", icon = "⛵", env = "{}" }, json = rex.json,
@@ -43,25 +64,41 @@ local fake = {
       blocks[#blocks + 1] = { block_id = "a" .. #opened, label = b.label, window_id = w }
       return { block_ids = { "a" .. #opened } }
     end
+    if method == "session.new_window" then
+      opened[#opened + 1] = a.layout.block.label .. " in a new tab"
+      blocks[#blocks + 1] = { block_id = "a" .. #opened, label = a.layout.block.label, window_id = "n" .. #opened }
+      return { block_ids = { "a" .. #opened } }
+    end
+    if method == "session.detach_block" then
+      if refuse then return nil, "refused" end
+      leave(a.block_id)
+      return {}
+    end
+    if method == "session.move_block" then
+      assert(tab_of(a.anchor_block_id), "the anchor is not in a tab")
+      for _, o in ipairs(blocks) do if o.block_id == a.block_id then o.window_id = tab_of(a.anchor_block_id) end end
+      return {}
+    end
     if method == "session.view" then
       local windows, seen = {}, {}
       for _, o in ipairs(blocks) do
-        if not seen[o.window_id] then
+        if o.window_id and not seen[o.window_id] then
           seen[o.window_id] = true
-          windows[#windows + 1] = { window_id = o.window_id, focused_block_id = o.block_id }
+          windows[#windows + 1] = { window_id = o.window_id, focused_block_id = focus[o.window_id] or o.block_id, zoomed_block_id = zoom[o.window_id] }
         end
       end
       return { active_window_id = active, windows = windows }
     end
     if method == "session.zoom_block" then
-      zoomed = a.block_id
-      for _, o in ipairs(blocks) do if o.block_id == a.block_id then active = o.window_id end end
+      active = tab_of(a.block_id)
+      focus[active], zoom[active] = a.block_id, a.block_id
       return {}
     end
     if method == "session.focus_window" then active = a.window_id return {} end
-    if method == "session.focus_block" then focused = a.block_id return {} end
+    if method == "session.focus_block" then active = tab_of(a.block_id) focus[active] = a.block_id return {} end
     if method == "block.close" then
       closed[#closed + 1] = a.block_id
+      leave(a.block_id)
       for i, b in ipairs(blocks) do if b.block_id == a.block_id then table.remove(blocks, i) break end end
       return {}
     end
@@ -83,33 +120,68 @@ EOF
   echo "ok ($1)"
 }
 
-tabs "asleep: a pane in the same tab covers it, and goes when the sandbox is back" '
+tabs "asleep: a note takes the terminal's place, and gives it back" '
   lost()
   is("opened", table.concat(opened, ","), "Asleep api-fix in w1:rex-sandbox asleep api-fix")
-  is("enlarged", zoomed, "a1")
+  is("in the tab", panes("w1"), "a1")
+  is("the focus", focus.w1, "a1")
   back()
-  is("closed", table.concat(closed, ","), "a1")
-  is("the focus", focused, "t1")
+  is("in the tab", panes("w1"), "t1")
+  is("the focus", focus.w1, "t1")
   lost()
   is("asleep again", #opened, 2)'
-tabs "two tabs: each is covered once, and you stay on yours" '
+tabs "two tabs: each has its note, and you stay on yours" '
   local t2 = { block_id = "t2", label = "shell", host = "h1", window_id = "w2" }
-  blocks[2] = t2
-  active = "w2"
-  t2.availability = { state = "unavailable" }
+  blocks[2], focus.w2, active = t2, "t2", "w2"
   lost() lost(t2)
-  is("opened", #opened, 2)
+  is("the first", panes("w1"), "a1")
+  is("the second", panes("w2"), "a2")
   is("the tab in front", active, "w2")
   back()
-  is("the other tab does not come forward", focused, nil)
+  is("the tab in front", active, "w2")
   back(t2)
-  is("closed", #closed, 2)
-  is("the focus", focused, "t2")'
-tabs "two panes in one tab: one cover" '
+  is("the first", panes("w1"), "t1")
+  is("the second", panes("w2"), "t2")
+  is("the tab in front", active, "w2")'
+tabs "two panes in a tab in the background: each has its note, and the enlarged one stays so" '
   local t2 = { block_id = "t2", label = "shell", host = "h1", window_id = "w1" }
-  blocks[2] = t2
+  local t3 = { block_id = "t3", label = "shell", window_id = "w2" }
+  blocks = { t1, t2, t3 }
+  focus.w1, zoom.w1, focus.w2, active = "t2", "t2", "t3", "w2"
   lost() lost(t2)
-  is("opened", #opened, 1)'
+  is("in the tab", panes("w1"), "a1 a2")
+  is("enlarged", zoom.w1, "a2")
+  back() back(t2)
+  is("in the tab", panes("w1"), "t1 t2")
+  is("enlarged", zoom.w1, "t2")
+  is("the focus", focus.w1, "t2")
+  is("the tab in front", active, "w2")'
+tabs "a pane on your computer in the same tab is left alone" '
+  blocks[2] = { block_id = "mine", label = "shell", window_id = "w1" }
+  focus.w1 = "mine"
+  lost()
+  is("in the tab", panes("w1"), "a1 mine")
+  back()
+  is("in the tab", panes("w1"), "mine t1")
+  is("the focus", focus.w1, "mine")'
+tabs "a note that was put beside the terminal by an older version takes its place" '
+  blocks[2] = { block_id = "old", label = "Asleep api-fix", window_id = "w1" }
+  lost()
+  is("opened", #opened, 0)
+  is("in the tab", panes("w1"), "old")
+  back()
+  is("in the tab", panes("w1"), "t1")'
+tabs "Rex does not take the terminal out: no second note, and the note goes when it is back" '
+  refuse = true
+  lost() every() every()
+  is("in the tab", panes("w1"), "a1 t1")
+  back()
+  is("in the tab", panes("w1"), "t1")'
+tabs "it woke while the helper was not there: the next look puts the terminal back" '
+  lost()
+  t1.availability = nil
+  every()
+  is("in the tab", panes("w1"), "t1")'
 tabs "out of reach but not asleep: nothing, and asked again later" '
   provider = "awake"
   lost()
@@ -121,13 +193,14 @@ tabs "asleep before the helper started" '
   t1.availability = { state = "unavailable" }
   every() every()
   is("opened", #opened, 1)'
-tabs "closed by you: it stays closed until the next sleep" '
+tabs "closed by you: no other note, and the terminal gets a tab once it is awake" '
   lost()
+  fake.call("block.close", { block_id = "a1" })
   table.remove(blocks, 2)
   every() every()
   is("opened", #opened, 1)
-  back() lost()
-  is("the next sleep", #opened, 2)'
+  back()
+  is("in a new tab", panes("n2"), "t1")'
 tabs "a session that is not a sandbox's" '
   label = "work"
   lost()

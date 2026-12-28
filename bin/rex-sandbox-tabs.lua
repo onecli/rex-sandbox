@@ -9,8 +9,9 @@
 -- the sandbox.
 --
 -- When a sandbox falls asleep, the Rex app shows its tabs as failed: their host cannot be reached. This script
--- then covers each of them with a pane on your computer, in the same tab, which says that the sandbox is asleep
--- and wakes it when you press Enter ("rex-sandbox asleep <name>"). The pane closes once the sandbox is back.
+-- then puts a note in the place of each of them, a pane on your computer which says that the sandbox is asleep
+-- and wakes it when you press Enter ("rex-sandbox asleep <name>"). The terminal is taken out of its tab, not
+-- closed, and gets its place back once the sandbox is awake.
 -- Nothing here wakes a sandbox by itself. "rex-sandbox tabs" runs this script, with these arguments:
 --
 --   state=<rex-sandbox's folder>  self=<the rex-sandbox command>  env=<its REX_SANDBOX_* variables, as JSON>
@@ -150,93 +151,160 @@ local function sandbox_of(session_id)
   return name, host_id, list and list.blocks or {}
 end
 
--- Tabs (windows) that were covered since their sandbox fell asleep, each with the pane that had the focus and
--- the enlarged one. Covered once per sleep: a cover you closed stays closed.
-local covered = {}
+-- The terminals that gave their place to a note: <terminal's block> = <note's block>. On disk, one pair per
+-- line, because a terminal that is out of its tab is found again only through this.
+local function pairs_file(name) return STATE .. "/sessions/" .. name .. ".asleep" end
+local function read_pairs(name)
+  local t, f = {}, io.open(pairs_file(name), "r")
+  if not f then return t end
+  for line in f:lines() do
+    local terminal, note = line:match("^(%S+) (%S+)$")
+    if terminal then t[terminal] = note end
+  end
+  f:close()
+  return t
+end
+local function write_pairs(name, t)
+  if not next(t) then os.remove(pairs_file(name)) return true end
+  local f = io.open(pairs_file(name), "w")
+  if not f then return false end
+  for terminal, note in pairs(t) do f:write(terminal, " ", note, "\n") end
+  return f:close() and true or false
+end
 
--- Cover the dead tabs of this session. The pane goes into the tab itself, enlarged over the terminal that lost
--- its host, so the tab stays the one you know and the terminal under it can come back. Only when the provider
--- says that the sandbox is asleep, and not just out of reach, as when your own network is down.
-local function cover(session_id)
-  local name, host_id, blocks = sandbox_of(session_id)
-  if not name then return end
-  local dead, has = {}, {}
-  for _, b in ipairs(blocks) do
-    if b.window_id then
-      if b.label == "Asleep " .. name then has[b.window_id] = true end
-      if b.host == host_id and b.availability and b.availability.state == "unavailable" and not covered[b.window_id] then
-        dead[b.window_id] = b.block_id
-      end
-    end
-  end
-  for w in pairs(has) do dead[w] = nil end
-  if not next(dead) then return end
-  local r = rex.exec({ SELF, "state", name }, { env = ENV, timeout = 10 })
-  if not (r and r.ok and r.stdout:match("^asleep")) then return end
-  local view = rex.call("session.view", { session_id = session_id }) or {}
+-- After panes gave their place to others (<to>: old block = new block): the new one has the focus, or is
+-- enlarged, where the old one was. Both bring a tab forward, so the tab that was in front is put back.
+local function settle(session_id, view, to)
+  local moved = false
   for _, w in ipairs(view.windows or {}) do
-    local under = dead[w.window_id]
-    if under then
-      local res, err = rex.call("session.new_split", {
-        session_id = session_id, anchor_id = under, direction = "horizontal", side = "after", focus = false,
-        layout = { block = { flavor = SHELL, label = "Asleep " .. name,
-          options = { shell = "none", command = { SELF, "asleep", name }, env = ENV } } },
-      })
-      if res and res.block_ids then
-        covered[w.window_id] = { focus = w.focused_block_id, zoom = w.zoomed_block_id }
-        rex.call("session.zoom_block", { session_id = session_id, block_id = res.block_ids[1], zoom = true })
-      else
-        rex.log("warn", ("rex-sandbox: could not say that %s is asleep: %s"):format(name, tostring(err)))
-      end
-    end
+    local focus, zoom = to[w.focused_block_id or ""], to[w.zoomed_block_id or ""]
+    if focus then rex.call("session.focus_block", { session_id = session_id, block_id = focus }) end
+    if zoom then rex.call("session.zoom_block", { session_id = session_id, block_id = zoom, zoom = true }) end
+    moved = moved or focus or zoom
   end
-  -- Enlarging a pane brings its tab forward. You stay on the tab you were on.
-  if view.active_window_id then
+  if moved and view.active_window_id then
     rex.call("session.focus_window", { session_id = session_id, window_id = view.active_window_id })
   end
 end
 
--- One at a time per session: its tabs lose their host together, and each says so.
+local function note_block(name)
+  return { block = { flavor = SHELL, label = "Asleep " .. name,
+    options = { shell = "none", command = { SELF, "asleep", name }, env = ENV } } }
+end
+
+-- Put a note in the place of each terminal in <dead>. The pair is on disk before the terminal is taken out.
+local function put_notes(session_id, name, dead, blocks, notes)
+  local r = rex.exec({ SELF, "state", name }, { env = ENV, timeout = 10 })
+  if not (r and r.ok and r.stdout:match("^asleep")) then return end
+  local view = rex.call("session.view", { session_id = session_id }) or {}
+  local placed, taken, to = {}, {}, {}
+  for _, b in ipairs(blocks) do
+    if b.window_id and b.label == "Asleep " .. name then placed[b.block_id] = b.window_id end
+  end
+  for _, note in pairs(notes) do taken[note] = true end
+  for _, b in ipairs(dead) do
+    -- One that is there already: this was cut short, or an older version of this script put it beside.
+    local note = placed[notes[b.block_id] or ""] and notes[b.block_id]
+    for id, window in pairs(placed) do
+      if not note and window == b.window_id and not taken[id] then note = id end
+    end
+    local err
+    if not note then
+      local res
+      res, err = rex.call("session.new_split", {
+        session_id = session_id, anchor_id = b.block_id, direction = "horizontal", side = "after", focus = false,
+        layout = note_block(name),
+      })
+      note = res and res.block_ids and res.block_ids[1]
+    end
+    if note then
+      taken[note], notes[b.block_id] = true, note
+      if write_pairs(name, notes) then
+        _, err = rex.call("session.detach_block", { session_id = session_id, block_id = b.block_id })
+        if not err then to[b.block_id] = note end
+      else
+        err = "cannot write " .. pairs_file(name)
+      end
+    end
+    if err then rex.log("warn", ("rex-sandbox: could not say that %s is asleep: %s"):format(name, tostring(err))) end
+  end
+  settle(session_id, view, to)
+end
+
+-- Give the terminals in <back> their place again, and close their notes. One whose note you closed gets a tab
+-- of its own: what runs in it is never lost.
+local function put_back(session_id, name, back, blocks, notes)
+  local view = rex.call("session.view", { session_id = session_id }) or {}
+  local placed, to = {}, {}
+  for _, b in ipairs(blocks) do if b.window_id then placed[b.block_id] = true end end
+  for _, b in ipairs(back) do
+    local note = notes[b.block_id]
+    if not placed[note] then note = nil end
+    local err
+    if not b.window_id then
+      if not note then
+        local res
+        res, err = rex.call("session.new_window", { session_id = session_id, focus = false,
+          layout = { block = { flavor = SHELL, label = "Waking " .. name, options = { shell = "none", command = { "sleep", "60" } } } } })
+        note = res and res.block_ids and res.block_ids[1]
+      end
+      if note then
+        _, err = rex.call("session.move_block", { session_id = session_id, block_id = b.block_id,
+          anchor_block_id = note, direction = "horizontal", side = "after" })
+      end
+    end
+    if err then
+      -- The pair stays, so the next look tries again.
+      rex.log("warn", ("rex-sandbox: a terminal of %s is not back in its tab: %s"):format(name, tostring(err)))
+    else
+      if note then
+        rex.call("block.close", { session_id = session_id, block_id = note })
+        to[note] = b.block_id
+      end
+      notes[b.block_id] = nil
+      write_pairs(name, notes)
+    end
+  end
+  settle(session_id, view, to)
+end
+
+-- Look at a sandbox's session, and put right what is not: a note where a terminal lost its host, when the
+-- provider says that the sandbox is asleep (and not just out of reach, as when your own network is down), and
+-- the terminal where it has its host again.
+local function look(session_id)
+  local name, host_id, blocks = sandbox_of(session_id)
+  if not name then return end
+  local notes = read_pairs(name)
+  local dead, back, there = {}, {}, {}
+  for _, b in ipairs(blocks) do
+    there[b.block_id] = true
+    if b.host == host_id then
+      if not (b.availability and b.availability.state == "unavailable") then
+        if notes[b.block_id] then back[#back + 1] = b end
+      elseif b.window_id then
+        dead[#dead + 1] = b
+      end
+    end
+  end
+  for terminal in pairs(notes) do if not there[terminal] then notes[terminal] = nil write_pairs(name, notes) end end
+  if #back > 0 then put_back(session_id, name, back, blocks, notes) end
+  if #dead > 0 then put_notes(session_id, name, dead, blocks, notes) end
+end
+
+-- One at a time per session: its terminals lose their host together, and each says so.
 local busy, again = {}, {}
-local function fell_asleep(session_id)
+local function look_at(session_id)
   if busy[session_id] then again[session_id] = true return end
   busy[session_id] = true
   repeat
     again[session_id] = nil
-    local ok, err = pcall(cover, session_id)
+    local ok, err = pcall(look, session_id)
     if not ok then rex.log("warn", "rex-sandbox: " .. tostring(err)) end
   until not again[session_id]
   busy[session_id] = nil
 end
 
--- A terminal has its host again: the cover of its tab closes, and the tab is as it was.
-local function came_back(session_id, block_id)
-  local name, host_id, blocks = sandbox_of(session_id)
-  if not name then return end
-  local window
-  for _, b in ipairs(blocks) do
-    if b.block_id == block_id and b.host == host_id then window = b.window_id end
-  end
-  if not window then return end
-  local before = covered[window] or {}
-  covered[window] = nil
-  for _, b in ipairs(blocks) do
-    if b.window_id == window and b.label == "Asleep " .. name then
-      local view = rex.call("session.view", { session_id = session_id }) or {}
-      rex.call("block.close", { session_id = session_id, block_id = b.block_id })
-      -- Only in the tab you are on: giving a pane the focus brings its tab forward.
-      if view.active_window_id == window then
-        if before.zoom then rex.call("session.zoom_block", { session_id = session_id, block_id = before.zoom, zoom = true })
-        else rex.call("session.focus_block", { session_id = session_id, block_id = before.focus or block_id }) end
-      end
-    end
-  end
-end
-
-rex.on("block_availability_changed", function(ctx, ev)
-  if ev.availability and ev.availability.state == "unavailable" then fell_asleep(ctx.session_id)
-  else came_back(ctx.session_id, ev.block_id) end
-end)
+rex.on("block_availability_changed", function(ctx) look_at(ctx.session_id) end)
 
 -- No sandbox's session on this server at two looks in a row, a minute apart: stop. The server's sessions may
 -- still be coming back when this starts, so the first look is a minute in.
@@ -248,8 +316,8 @@ rex.every(60, function()
   for _, s in ipairs(list and list.sessions or {}) do
     if hosts[plain(s.label)] then
       any = true
-      -- One that was asleep before this script started, or whose provider did not answer the first time.
-      fell_asleep(s.session_id)
+      -- One that fell asleep or woke before this script started, or whose provider did not answer.
+      look_at(s.session_id)
     end
   end
   if any then empty = 0 return end

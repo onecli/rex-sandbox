@@ -13,7 +13,7 @@
 #   rex-sandbox doctor           check that everything it needs is here and signed in
 #   rex-sandbox connect <name>   (used by ssh) carry one connection to the sandbox. Never wakes it
 #   rex-sandbox tabs [--start]   (started by the plugin) keep every terminal of a sandbox's session in it
-#   rex-sandbox asleep <name>    (opened by "tabs") the note over a sleeping sandbox's tab. Enter wakes it
+#   rex-sandbox asleep <name>    (opened by "tabs") the note in a sleeping sandbox's tab. Enter wakes it
 #   rex-sandbox state <name>     awake, asleep, starting or gone, as the provider says
 #
 # Add --json to new, list, wake and projects for one JSON answer on standard output.
@@ -1064,14 +1064,14 @@ cmd_delete() {
   why=$(provider_delete "$id") || say "the sandbox $id could not be deleted (${why:-the provider refused}). Check your provider"
   use_rex && rex_forget_tabs "$name"
   use_rex && "$REX" hosts remove "$name" >/dev/null 2>&1
-  rm -f "$(session_file "$name")" "$STATE/sessions/$name.refused" "$STATE/sessions/$name.project" "$STATE/ssh.d/$name.conf" "$STATE/known_hosts.d/$name"
+  rm -f "$(session_file "$name")" "$STATE/sessions/$name.refused" "$STATE/sessions/$name.asleep" "$STATE/sessions/$name.project" "$STATE/ssh.d/$name.conf" "$STATE/known_hosts.d/$name"
   echo "$name is deleted"
 }
 
 # --------------------------------------------------------------------------------------------------- tabs
 
-# The pane that "tabs" puts over a tab of a sandbox that fell asleep, on this computer. Enter wakes the
-# sandbox. Its terminals then come back by themselves, and "tabs" closes this pane. When none of them is left,
+# The note that "tabs" puts in the place of a terminal whose sandbox fell asleep, on this computer. Enter wakes
+# the sandbox. "tabs" then gives the terminal its place back and closes this. When none of them is left,
 # a new terminal in the sandbox takes this one's place.
 cmd_asleep() { # name
   local name=$1 key hid why=""

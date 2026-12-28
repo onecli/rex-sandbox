@@ -209,10 +209,10 @@ with `api-fix is asleep`. Only `wake`, the palette's **Open** and Enter in a sle
 
 **When it is asleep, the tab says so.** With Rex 1.1 a sleeping session stays in your sidebar. The Rex app shows its
 tabs as failed, because their host cannot be reached. About a minute after the sandbox stopped, which is when
-Rex notices, each of them is covered, in the same tab, by a note that says `api-fix is asleep`. Press Enter: the
+Rex notices, a note that says `api-fix is asleep` takes the place of each terminal, in the same tab. Press Enter: the
 sandbox wakes, the note goes and your terminal is there again. In our tests that took 1 to 2 seconds after a
-sleep of a minute, with the agent still open. The note is a pane on your computer, enlarged over the terminal.
-Close it and it stays closed until the next sleep. The helper `rex-sandbox tabs` opens it, after asking the
+sleep of a minute, with the agent still open. The note is a pane on your computer.
+Close it and the terminal gets a new tab once the sandbox is awake. The helper `rex-sandbox tabs` opens it, after asking the
 provider, so it does not show when only your own network is down. The app's **Retry** button does not wake a
 sandbox.
 
