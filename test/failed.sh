@@ -44,10 +44,12 @@ printf '#!/bin/sh\nexit 1\n' >"$bin/curl"
 chmod +x "$bin"/*
 
 cat >"$tmp/tab.py" <<'EOS'
-# tab.py <keys> <command...>: runs the command in a terminal. Each time the screen offers "Q: close" it types
-# the next key. Ends with 1 when the command does not end in 40 seconds.
+# tab.py <keys> <command...>: runs the command in a terminal and types the keys, which are named and split by
+# commas. A key is typed when the screen offers "Q: close". After a key that leaves that screen as it is (b, an
+# arrow, F2) the next one follows at once. Ends with 1 when keys are left or the command is not over in 40 s.
 import os, pty, select, sys, time, fcntl, struct, termios
-keys, seen, end = list(sys.argv[1]), b"", time.time() + 40
+NAMES = {"enter": "\r", "ctrl-c": "\x03", "down": "\x1b[B", "f2": "\x1bOQ"}
+keys, seen, end = sys.argv[1].split(","), b"", time.time() + 40
 pid, fd = pty.fork()
 if pid == 0:
     os.execvp(sys.argv[2], sys.argv[2:])
@@ -65,9 +67,8 @@ while time.time() < end:
     if keys and b"Q: close" in seen:
         time.sleep(0.3)
         key = keys.pop(0)
-        os.write(fd, key.encode())
-        # After B the same screen stays, so the next key needs no new one.
-        if key not in "bB":
+        os.write(fd, NAMES.get(key, key).encode())
+        if key in ("enter", "q", "ctrl-c"):
             seen = b""
 os.kill(pid, 9)
 sys.exit(1)
@@ -96,7 +97,6 @@ tab() {
     fail "the tab did not end as it should"
 }
 
-enter=$(printf '\r')
 for loader in door plain; do
   # A note from another Boat account: the environment is made here, and the sandbox is asked for once more.
   start "stale-$loader"
@@ -107,9 +107,10 @@ for loader in door plain; do
   [ "$(cat "$FAKE/state/boat-environment")" != old ] || fail "the old note is still there"
   echo "ok ($label): the environment is made again, once"
 
-  # A plan error: B opens billing, Enter tries again with the same options, Q closes the session.
+  # A plan error: B opens billing, Enter tries again with the same options, Q closes the session. The down
+  # arrow and F2 send a B and a Q after an ESC, and do neither.
   start "plan-$loader" plan env
-  tab "$loader" "b${enter}q"
+  tab "$loader" down,f2,b,enter,q
   is '^boat new .*--type small --name rex-sandbox-demo' 2
   is '^open https://boat.dev/dashboard?tab=billing&x=1$' 1
   is 'set_block_label.*"Failed: demo"' 2
@@ -120,18 +121,18 @@ for loader in door plain; do
 
   # Any other failure offers no billing page.
   start "other-$loader" env
-  tab "$loader" bq
+  tab "$loader" b,q
   is '^open ' 0
   is '^boat new ' 1
   echo "ok ($label): no billing page, and nothing is tried again by itself"
-done
 
-# Ctrl-C at the question closes, with plain steps.
-start ctrl-c env
-tab plain "$(printf '\003')"
-is '^boat new ' 1
-is '^rex kill session:1$' 1
-echo "ok ($label): Ctrl-C at the question closes the session"
+  # Ctrl-C at the question closes the session, as Q does.
+  start "ctrl-c-$loader" env
+  tab "$loader" ctrl-c
+  is '^boat new ' 1
+  is '^rex kill session:1$' 1
+  echo "ok ($label): Ctrl-C at the question closes the session"
+done
 
 start named
 echo old >"$FAKE/state/boat-environment"

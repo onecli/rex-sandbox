@@ -514,8 +514,8 @@ tab_forward() {
 # removes what it made, and Ctrl-C stops it too. With perl it shows a vault door with a bolt per step
 # (bin/rex-sandbox-door), else the steps as lines (REX_SANDBOX_LOADER=plain asks for those). Done: the
 # sandbox's tab, open behind this one, comes forward, and this tab ends, so Rex closes it. When it fails: say
-# why, then Enter tries again with the same name and options, and Q (or ten minutes with no key) closes the
-# session. Nothing is tried again without a key: each try counts against the limits of the Boat plan.
+# why, then Enter tries again with the same name and options, and Q, Ctrl-C or ten minutes with no key close
+# the session. Nothing is tried again without a key: each try counts against the limits of the Boat plan.
 tab_view() { # name [options of new...]
   while tab_try "$@"; do tab_label "Starting $1"; done
   "$REX" kill "$TAB_SID" >/dev/null 2>&1
@@ -525,9 +525,21 @@ tab_view() { # name [options of new...]
 # Boat's billing page, when the reason for a failure names it.
 billing_url() { printf '%s' "$1" | grep -oE 'https://boat\.dev/[A-Za-z0-9/?=&%._-]*billing[A-Za-z0-9/?=&%._-]*' | head -1; }
 
+# The rest of a key that sends several characters, read after its first one, ESC: the down arrow is ESC [ B
+# and F2 is ESC O Q. Taken one by one, that B would open billing and that Q would close the session.
+skip_key() {
+  local c
+  IFS= read -r -s -n 1 -t 1 c || return 0
+  case "$c" in "[" | O) ;; *) return 0 ;; esac
+  while IFS= read -r -s -n 1 -t 1 c; do
+    case "$c" in [0-9] | ";") ;; *) return 0 ;; esac
+  done
+  return 0
+}
+
 # One try, in this tab. 0: try again. 1: close the session. When the sandbox's tab is open it does not return.
 tab_try() { # name [options of new...]
-  local name=$1 dir log st wpid tpid r rc why url key opener=xdg-open
+  local name=$1 dir log st wpid tpid r rc why url key esc opener=xdg-open
   shift
   dir=$(mktemp -d "${TMPDIR:-/tmp}/rex-sandbox-tab.XXXXXX")
   log=$dir/log st=$dir/status
@@ -568,8 +580,9 @@ tab_try() { # name [options of new...]
   if [ "$r" = ready ]; then
     printf '\nThe sandbox %s is ready, but its terminal did not open here. Open it from Sandbox: Sessions.\n' "$name"
   else
-    printf '\n%s was not made.\n' "$name"
+    printf '\033]0;Failed: %s\007\n%s was not made.\n' "$name" "$name"
     url=$(billing_url "$why")
+    esc=$(printf '\033')
     [ "$(uname -s)" = Darwin ] && opener=open
     command -v "$opener" >/dev/null 2>&1 || url=""
     printf 'Enter: try again%s | Q: close' "${url:+ | B: open Boat billing}"
@@ -578,6 +591,7 @@ tab_try() { # name [options of new...]
         "") printf '\n'; return 0 ;;
         [qQ]) return 1 ;;
         [bB]) [ -z "$url" ] || detached "$opener" "$url" >/dev/null 2>&1 </dev/null & ;;
+        "$esc") skip_key ;;
       esac
     done
     return 1

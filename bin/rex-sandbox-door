@@ -9,7 +9,7 @@
 # sandbox's. Anything else: the door locks again while the command removes what it made, the screen says why,
 # and it waits for a key: Enter ends this with 3 (try again), Q with 1 (close the session), and B opens Boat's
 # billing page when the reason names it. After ten minutes with no key it ends with 1. Ctrl-C and closing the
-# tab stop the command, which then removes what it made.
+# tab stop the command, which then removes what it made. Once the command is over, Ctrl-C ends this with 1.
 #
 # It draws the way any terminal can: colored cells, and the upper half block (U+2580) with a foreground and
 # a background color for two square pixels per cell. Each frame sends only the cells that changed.
@@ -52,8 +52,9 @@ sub restore {
 }
 END { restore() }
 
-my ($stop_t, $winch, $keys_eof) = (undef, 1, !$TTY);
-$SIG{INT} = sub { stop_work(); $stop_t //= -1 };    # Ctrl-C: the command stops and removes what it made
+my ($stop_t, $winch, $keys_eof, $quit) = (undef, 1, !$TTY);
+# Ctrl-C: the command stops and removes what it made. Once it is over, Ctrl-C closes the session, as Q does.
+$SIG{INT} = sub { $quit = 1 if !$alive; stop_work(); $stop_t //= -1 };
 $SIG{HUP} = $SIG{TERM} = sub { stop_work(); POSIX::_exit(129) };    # the tab is closed
 $SIG{WINCH} = sub { $winch = 1 };
 $SIG{PIPE} = 'IGNORE';
@@ -489,10 +490,11 @@ while (1) {
     $why = slurp($WHY);
     $why = undef if defined $why && !length $why;
     $L{"seen$_"} //= $t for 0 .. $#done_at;
-    syswrite(STDOUT, "\e]0;Failed: $NAME\a") if $result eq 'failed';
+    syswrite(STDOUT, "\e]0;Failed: $NAME\a") if defined $result && $result eq 'failed';
   }
   frame($t, $dt);
   flush();
+  if ($quit) { restore(); exit 1 }
   if (defined $result && $result eq 'tab' && $t - $end_t > 1.2) { restore(); exit 0 }
   $waited = $t if defined $result && $result ne 'tab' && !defined $waited;
   exit 1 if defined $waited && $t - $waited > 600;

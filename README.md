@@ -114,9 +114,9 @@ show. The door takes about a quarter of one core while it draws, and needs `perl
 
 Ctrl-C in that tab, or closing it, stops the making and removes what was made so far. When something fails,
 the bolts lock again, the tab is renamed "Failed: api-fix", and it says what failed and what was removed.
-Enter then tries again with the same name and options, and Q closes the session. When Boat's reason names its
-billing page, B opens it in your browser. Nothing is tried again by itself, and after ten minutes with no key
-the session closes. The making runs in a process of its own, so closing the tab cannot
+Enter then tries again with the same name and options, and Q or Ctrl-C closes the session. When Boat's reason
+names its billing page, B opens it in your browser. Nothing is tried again by itself, and after ten minutes
+with no key the session closes. The making runs in a process of its own, so closing the tab cannot
 cut the removal short.
 
 Rex 1.1 is a preview today (1.1.0-preview.4, 23 December 2026), and the Rex app 1.0.2 brings a 1.0.1
