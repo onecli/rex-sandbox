@@ -9,6 +9,7 @@
 -- the sandbox. "rex-sandbox tabs" runs this script, with these arguments:
 --
 --   state=<rex-sandbox's folder>  self=<the rex-sandbox command>  env=<its REX_SANDBOX_* variables, as JSON>
+--   icon=<the mark before a sandbox's session name, or nothing>
 --
 -- It ends by itself once the server has had no sandbox's session at two looks in a row, a minute apart (one
 -- to two minutes after the last one), and New Session, wake and the plugin start it again.
@@ -16,6 +17,7 @@
 local SHELL = "com.superlogical.terminal.shell"
 local STATE = rex.args.state or ""
 local SELF = rex.args.self or "rex-sandbox"
+local ICON = rex.args.icon or ""
 local ENV = {}
 if rex.args.env and rex.args.env ~= "" then
   local ok, t = pcall(rex.json.decode, rex.args.env)
@@ -34,10 +36,22 @@ local function sandbox_hosts()
   return found
 end
 
+-- A session's label without the mark rex-sandbox puts before a sandbox's name. The mark set now (icon=,
+-- which is REX_SANDBOX_ICON or the provider's own) is taken off as it is, whatever its characters.
+-- Otherwise a run of bytes that are not plain ASCII, then spaces, is taken off: the provider's mark, or one
+-- a session was made with before the setting changed. What is left is the sandbox's name.
+local function plain(label)
+  label = tostring(label or "")
+  if ICON ~= "" and label:sub(1, #ICON + 1) == ICON .. " " then
+    return (label:sub(#ICON + 2):gsub("^%s+", ""))
+  end
+  return (label:gsub("^[\128-\255]+%s+", ""))
+end
+
 local function session_label(session_id)
   local list = rex.call("session.list", {})
   for _, s in ipairs(list and list.sessions or {}) do
-    if s.session_id == session_id then return s.label end
+    if s.session_id == session_id then return plain(s.label) end
   end
 end
 
@@ -129,7 +143,7 @@ rex.every(60, function()
   local hosts = sandbox_hosts()
   local list = rex.call("session.list", {})
   for _, s in ipairs(list and list.sessions or {}) do
-    if hosts[s.label] then empty = 0 return end
+    if hosts[plain(s.label)] then empty = 0 return end
   end
   empty = empty + 1
   if empty >= 2 then rex.stop(0) end
