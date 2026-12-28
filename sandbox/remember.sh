@@ -23,6 +23,19 @@ SEP=$'\037'
 lock() { exec 9>"$NOTE.lock" && { flock 9 || true; } 2>/dev/null; }
 boot() { cat "${BOOT_ID:-/proc/sys/kernel/random/boot_id}" 2>/dev/null; }
 
+# A folder by the name it has on every machine. After a long sleep Boat swaps the home folder under programs that
+# are already running, and the system then calls theirs /var/lib/ascii-lazy/retired/home/..., which the next machine
+# does not have.
+own_path() {
+  case "$1" in
+    "${LAZY:-/var/lib/ascii-lazy}"/*/home | "${LAZY:-/var/lib/ascii-lazy}"/*/home/*)
+      local rest=${1#"${LAZY:-/var/lib/ascii-lazy}"/*/home}
+      if [ -d "$HOME$rest" ]; then printf '%s' "$HOME$rest"; return; fi
+      ;;
+  esac
+  printf '%s' "$1"
+}
+
 # One terminal's programs: the login shell, and the one in front of it. Prints
 # "<folder><SEP><kind><SEP><what><SEP><options>". An agent's folder is its own: the shell under it may be elsewhere.
 in_front() { # tty shell-pid
@@ -39,7 +52,7 @@ EOF
   dir=$(readlink "/proc/$2/cwd")
   case "$comm" in claude | jcode | codex | opencode | pi | cursor-agent) a=$(readlink "/proc/$pid/cwd") && dir=$a ;; esac
   case "$dir" in *$'\n'* | *"$SEP"*) dir=$HOME ;; esac
-  printf '%s%s' "$dir" "$SEP"
+  printf '%s%s' "$(own_path "$dir")" "$SEP"
   [ -n "$pid" ] || { printf '%s%s' "$SEP" "$SEP"; return; }
   args=()
   while IFS= read -r -d '' a; do args+=("$a"); done 2>/dev/null <"/proc/$pid/cmdline"
@@ -74,7 +87,7 @@ EOF
 line_of() {
   local cmd=$1
   [ $# -eq 1 ] || { cmd=$(printf '%q ' "$@"); cmd=${cmd% }; }
-  printf '%s%s%s' "$PWD" "$SEP" "$cmd"
+  printf '%s%s%s' "$(own_path "$PWD")" "$SEP" "$cmd"
 }
 keep() { # command...
   local line
@@ -93,7 +106,7 @@ drop() { # [command...]
   lock
   umask 077
   if [ $# -gt 0 ]; then grep -vxF -- "$(line_of "$@")" "$KEEP" >"$KEEP.new"
-  else D="$PWD$SEP" awk 'index($0, ENVIRON["D"]) != 1' "$KEEP" >"$KEEP.new"; fi
+  else D="$(own_path "$PWD")$SEP" awk 'index($0, ENVIRON["D"]) != 1' "$KEEP" >"$KEEP.new"; fi
   mv "$KEEP.new" "$KEEP"
 }
 log_of() { echo "$C/keep-$(printf '%s' "$1" | cksum | cut -d' ' -f1).log"; }
@@ -168,6 +181,8 @@ EOF
   [ "$since" != "$(boot)" ] || return 0
   # Taken out first, so that what does not open is not tried again by every new shell.
   (lock; umask 077; grep -v "^$block$SEP" "$NOTE" >"$NOTE.new"; mv "$NOTE.new" "$NOTE")
+  # A line of before own_path can still have the other name.
+  dir=$(own_path "$dir")
   cd "$dir" 2>/dev/null || cd "$HOME" || return 0
   # The folder for the login shell that ran this.
   [ -z "${1:-}" ] || pwd >"$1"

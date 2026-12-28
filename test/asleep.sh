@@ -379,7 +379,7 @@ open() { printf '%s\037%s\037%s\037%s\037%s\037%s\n' "$@"; }
 # login <terminal>: a login shell, as Rex starts one, that says where it is and ends. What it ran lands in $home/ran.
 login() {
   rm -f "$home/ran"
-  echo 'echo "at $(basename "$PWD")"' | env -i HOME="$home" PATH="$PATH" TERM=dumb BOOT_ID="$tmp/boot" REX_BLOCK="$1" bash -li >"$tmp/out" 2>/dev/null || true
+  echo 'echo "at $(basename "$PWD")"' | env -i HOME="$home" PATH="$PATH" LAZY="${LAZY:-}" TERM=dumb BOOT_ID="$tmp/boot" REX_BLOCK="$1" bash -li >"$tmp/out" 2>/dev/null || true
 }
 ran() { cat "$home/ran" 2>/dev/null || true; }
 {
@@ -389,6 +389,7 @@ ran() { cat "$home/ran" 2>/dev/null || true; }
   open block:4 before "$home/gone" "" "" ""
   open block:5 now "$home/web" claude abc-1 ""
   open block:6 before "$home/web" claude 'x;touch /tmp/no' ""
+  open block:10 before "$tmp/lazy/retired/home/web" claude abc-1 ""
 } >"$note"
 login block:1
 [ "$(ran)" = "claude --resume abc-1 --model opus[1m] --permission-mode auto in web" ] || fail "claude" "$(ran)"
@@ -429,9 +430,11 @@ login block:5
 [ -z "$(ran)" ] || fail "the same start of the machine" "$(ran)"
 login block:6
 [ "$(ran)" = "claude --continue in web" ] || fail "an odd conversation id" "$(ran)"
+LAZY="$tmp/lazy" login block:10
+[ "$(ran)" = "claude --resume abc-1 in web" ] || fail "the name a folder had on the last machine" "$(ran)"
 login block:9
 [ -z "$(ran)" ] || fail "a new terminal" "$(ran)"
-echo "ok (a folder that is gone, the same start of the machine, an odd id, a new terminal)"
+echo "ok (a folder that is gone or was renamed, the same start of the machine, an odd id, a new terminal)"
 
 # The list of what starts again.
 cat >"$tmp/bin/systemd-run" <<'EOF'
@@ -460,6 +463,12 @@ remember save
 [ ! -e "$home/c/started" ] || fail "keep" "started twice on one machine"
 (cd "$home/c" && remember drop)
 [ "$(remember kept | cut -f1,2)" = "$(printf '%s\techo one >started' "$(cd "$home/a b" && pwd)")" ] || fail "drop" "$(remember kept)"
+# From a folder that has its other name.
+mkdir -p "$tmp/lazy/retired/home/c"
+(cd "$tmp/lazy/retired/home/c" && LAZY="$(cd "$tmp/lazy" && pwd)" remember keep 'echo x') >/dev/null
+remember kept | grep -q "^$home/c	echo x" || fail "keep" "the folder's name: $(remember kept)"
+(cd "$tmp/lazy/retired/home/c" && LAZY="$(cd "$tmp/lazy" && pwd)" remember drop)
+! remember kept | grep -q 'echo x' || fail "drop" "the folder's name: $(remember kept)"
 printf '#!/bin/sh\nprintf "%%s|" "$@" >args\n' >"$home/c/say"
 chmod +x "$home/c/say"
 (cd "$home/c" && env HOME="$home" PATH="$tmp/bin:$PATH" BOOT_ID="$tmp/boot" bash "$here/sandbox/remember.sh" keep ./say 'hello world' '$x;' >/dev/null)
