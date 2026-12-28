@@ -7,7 +7,49 @@
 #
 # project.json beside it says what to do. Its values are data: none of them is ever run as code.
 C=$HOME/.config/rex-sandbox
+OPEN=$C/agent-open
 shell() { exec bash -l; }
+boot() { cat /proc/sys/kernel/random/boot_id 2>/dev/null; }
+
+# Start the agent, and note while it is open: in which tab, since which start of the machine, which agent and
+# where. After a long sleep a sandbox is on another machine: its files are there, its programs are not, and Rex
+# gives the tab a new login shell. That shell finds the note and runs this script with --resume (see hook).
+# When the agent was quit the note goes. When the machine is being stopped it was not quit, and the note stays.
+open_agent() { # agent [arguments...]
+  printf '%s\n' "${REX_BLOCK:-}" "$(boot)" "$1" "$PWD" >"$OPEN"
+  "$@"
+  (sleep 1; [ "$(systemctl is-system-running 2>/dev/null)" = stopping ] || rm -f "$OPEN") >/dev/null 2>&1 &
+}
+
+# The line in the login shell's profile that reopens the agent. Written once.
+hook() {
+  local f=$HOME/.profile
+  [ -f "$HOME/.bash_login" ] && f=$HOME/.bash_login
+  [ -f "$HOME/.bash_profile" ] && f=$HOME/.bash_profile
+  grep -q 'rex-sandbox/project.sh' "$f" 2>/dev/null ||
+    printf '\n%s\n' 'case $- in *i*) [ ! -f ~/.config/rex-sandbox/agent-open ] || bash ~/.config/rex-sandbox/project.sh --resume ;; esac' >>"$f"
+}
+
+if [ "${1:-}" = --resume ]; then
+  { read -r block; read -r since; read -r agent; read -r dir; } <"$OPEN" 2>/dev/null
+  # Only the agent's own tab, and only on another start of the machine: otherwise it is still open there.
+  [ -n "${REX_BLOCK:-}" ] && [ "$REX_BLOCK" = "$block" ] && [ "$since" != "$(boot)" ] || exit 0
+  # Taken by moving it, so that an agent that does not start is not tried again by every new shell.
+  mv "$OPEN" "$OPEN.last" 2>/dev/null && cd "$dir" || exit 0
+  echo "  The sandbox slept, and $agent was closed. Opening its conversation again"
+  case "$agent" in
+    claude) open_agent claude --continue ;;
+    jcode)
+      # The newest conversation of this folder that a person had, not one an agent started for itself.
+      id=$(ls -t "$HOME"/.jcode/sessions/*.json 2>/dev/null | head -50 | while IFS= read -r f; do
+        jq -r --arg d "$dir" 'select(.working_dir == $d and .parent_id == null) | .id' "$f" 2>/dev/null
+      done | head -1)
+      if [ -n "$id" ]; then open_agent jcode --resume "$id"; else open_agent jcode; fi
+      ;;
+  esac
+  exit 0
+fi
+
 # It starts once. Two tabs can run this, when two wakes at a time open the tab that "new" could not. The file is
 # taken by moving it, which only the first of them can do. The other one is a plain shell.
 mv "$C/project.json" "$C/project.started.json" 2>/dev/null || shell
@@ -103,6 +145,7 @@ jcode_begin() {
   done
 }
 
+hook
 case "$agent" in
   claude)
     # Claude Code asks once whether you trust a folder. Yes for a repository you named in REPOS.
@@ -111,7 +154,7 @@ case "$agent" in
       [ -s "$f" ] || echo '{}' >"$f"
       jq --arg d "$PWD" '.projects[$d].hasTrustDialogAccepted = true' "$f" >"$f.new" && mv "$f.new" "$f"
     fi
-    claude ${task:+-- "$task"}
+    open_agent claude ${task:+-- "$task"}
     ;;
   jcode)
     helper=""
@@ -119,7 +162,7 @@ case "$agent" in
       jcode_begin >/dev/null 2>&1 &
       helper=$!
     fi
-    jcode
+    open_agent jcode
     # It may still be waiting to type the task, and must not type it into what runs here next.
     [ -z "$helper" ] || { kill "$helper" && wait "$helper"; } 2>/dev/null
     ;;
