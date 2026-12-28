@@ -78,6 +78,41 @@ out=$(perl -e '
 [ "$out" = bye ] || fail "the far side's last words came back as '$out'"
 echo "ok ($case)"
 
+# The far side goes silent, as a sandbox that is stopped does: the relay asks, and ends when it is asleep. It does
+# not when the sandbox is awake, and it asks nothing while there are answers.
+silent() { # <what the question answers> <seconds to wait at most> [what is sent]: 0 when the relay ended in time
+  rm -f "$tmp/port3" "$tmp/asked"
+  printf '#!/bin/sh\necho x >>"%s/asked"\necho %s\n' "$tmp" "$1" >"$tmp/ask"
+  chmod +x "$tmp/ask"
+  perl -MIO::Socket::INET -e '
+    my $s = IO::Socket::INET->new(Listen => 1, LocalAddr => "127.0.0.1", LocalPort => 0) or die "$!";
+    open my $p, ">", "$ARGV[0]/port3.tmp" or die; print $p $s->sockport; close $p; rename "$ARGV[0]/port3.tmp", "$ARGV[0]/port3";
+    alarm 15; my $c = $s->accept; sleep 15;' "$tmp" &
+  while [ ! -s "$tmp/port3" ]; do sleep 0.05; done
+  perl -e '
+    my ($t, $say) = splice(@ARGV, 0, 2); pipe(my $r, my $w) or die "$!";
+    my $pid = fork;
+    if (!$pid) { close $w; open(STDIN, "<&", $r) or die "$!"; exec @ARGV }
+    close $r; syswrite($w, $say) if length $say;
+    $SIG{ALRM} = sub { kill "TERM", $pid; exit 1 };
+    alarm $t; waitpid($pid, 0); exit 0;' "$2" "${3-hello}" perl "$relay" 127.0.0.1 "$(cat "$tmp/port3")" "$tmp/ask" >/dev/null
+}
+case=asleep
+silent asleep 8 || fail "the relay did not end when the sandbox was asleep"
+echo "ok ($case)"
+case=asleep-and-nothing-sent
+silent asleep 14 "" || fail "the relay did not end when the sandbox was asleep"
+echo "ok ($case)"
+case=silent-but-awake
+! silent awake 6 || fail "the relay ended although the sandbox is awake"
+[ -s "$tmp/asked" ] || fail "nothing was asked"
+echo "ok ($case)"
+case=answers
+rm "$tmp/asked"
+(printf a; sleep 5) | perl "$relay" 127.0.0.1 "$port" "$tmp/ask" >/dev/null
+[ ! -e "$tmp/asked" ] || fail "it asked although the sandbox had answered"
+echo "ok ($case)"
+
 # Nobody listens there: the relay ends with a reason and a failure, at once.
 case=refused
 kill "$spid"

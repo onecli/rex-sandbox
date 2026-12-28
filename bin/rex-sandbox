@@ -1283,7 +1283,7 @@ EOF
   # Carry the bytes, with a small relay of our own (bin/rex-sandbox-relay) and not with nc, for one reason:
   # the relay sends every small packet at once, and nc cannot be told to. A computer with no perl uses nc.
   if command -v perl >/dev/null 2>&1 && [ -f "$ROOT/bin/rex-sandbox-relay" ]; then
-    exec perl "$ROOT/bin/rex-sandbox-relay" "$host" "$port"
+    exec perl "$ROOT/bin/rex-sandbox-relay" "$host" "$port" "$SELF" state "$name"
   fi
   exec nc "$host" "$port"
 }

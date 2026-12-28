@@ -1,10 +1,16 @@
 #!/usr/bin/perl
-# rex-sandbox-relay <host> <port>: carries ssh's bytes to a sandbox and back. It is what "rex-sandbox
+# rex-sandbox-relay <host> <port> [command...]: carries ssh's bytes to a sandbox and back. It is what "rex-sandbox
 # connect" ends in, where nc used to be, for one reason: it sends every small packet at once (TCP_NODELAY),
 # and nc cannot be told to. A key you type then never waits for the answer to the key before it, and ssh's
 # sign-in has fewer waits. The sandbox's side is set the same way (sandbox/setup.sh). It takes both.
 #
 # Neither direction waits for the other: a large upload does not hold back what comes down.
+#
+# A sandbox that is stopped does not hang up: it only goes silent. Rex has ssh ask every 15 seconds and give up
+# after 5 questions, so its session stayed frozen for 75 seconds and more. So the command is run ("rex-sandbox
+# state <name>", which asks the provider) when something was sent and nothing came back for 3 seconds, and when
+# nothing came at all for 10. When it says "asleep" or "busy" (on its way there) this ends, and Rex sees it at
+# once. A slow network alone never ends it.
 # A perl too old to look a name up this way (before 5.14) hands over to nc.
 use strict;
 use warnings;
@@ -20,7 +26,7 @@ BEGIN {
   } or exec "nc", @ARGV;
 }
 
-my ($host, $port) = @ARGV;
+my ($host, $port, @ask) = @ARGV;
 defined $port or die "usage: rex-sandbox-relay <host> <port>\n";
 my ($err, @found) = getaddrinfo($host, $port, { socktype => SOCK_STREAM });
 die "rex-sandbox: cannot find $host: $err\n" if $err;
@@ -50,6 +56,8 @@ my ($in, $out, $net) = (0, 1, fileno($box));
 # A write that cannot go out now, or was cut short by a signal, is tried again later. Any other failure ends it.
 sub again { $!{EAGAIN} || $!{EWOULDBLOCK} || $!{EINTR} }
 
+my ($SILENT, $QUIET) = (3, 10);
+my ($unanswered, $heard, $asking, $answer, $asked) = (0, time, undef, "", 0);    # since when, and the question under way
 while (1) {
   exit 0 if !$box_open && !length $down;
   my ($r, $w) = ("", "");
@@ -58,10 +66,27 @@ while (1) {
   vec($w, $net, 1) = 1 if length $up;
   vec($w, $out, 1) = 1 if length $down;
   # When ssh has closed its side, the sandbox closes too. Do not wait for that for ever.
-  my $n = select($r, $w, undef, $ssh_open ? undef : 10);
+  my $wait = $ssh_open ? undef : 10;
+  if (@ask && $ssh_open) {
+    my $now = time;
+    my $due = $unanswered && $now - $unanswered >= $SILENT ? $asked + $SILENT : ($heard > $asked ? $heard : $asked) + $QUIET;
+    if (!$asking && $now >= $due) {
+      ($asked, $answer) = ($now, "");
+      open($asking, "-|", @ask) or undef $asking;
+    }
+    $wait = 1;
+  }
+  vec($r, fileno($asking), 1) = 1 if $asking;
+  my $n = select($r, $w, undef, $wait);
   exit 0 if !$ssh_open && defined $n && $n == 0;
   next unless $n && $n > 0;
 
+  if ($asking && vec($r, fileno($asking), 1) && !sysread($asking, $answer, 256, length $answer)) {
+    close $asking;
+    undef $asking;
+    # It may have come back while the question was under way.
+    exit 0 if $heard < $asked && $answer =~ /^(asleep|busy)\b/;
+  }
   if (vec($r, $in, 1)) {
     my $got = sysread(STDIN, $up, 65536, length $up);
     if (!defined $got) { $ssh_open = 0 unless again() }
@@ -69,12 +94,13 @@ while (1) {
   }
   if (vec($r, $net, 1)) {
     my $got = sysread($box, $down, 65536, length $down);
+    ($unanswered, $heard) = (0, time) if $got;
     if (!defined $got) { $box_open = 0 unless again() }
     elsif ($got == 0) { $box_open = 0 }
   }
   if (length $up) {
     my $sent = syswrite($box, $up);
-    if (defined $sent) { substr($up, 0, $sent, "") }
+    if (defined $sent) { substr($up, 0, $sent, ""); $unanswered ||= time }
     elsif (!again()) { exit 1 }
   }
   if (length $down) {

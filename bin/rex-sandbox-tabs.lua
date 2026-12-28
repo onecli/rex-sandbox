@@ -200,7 +200,8 @@ end
 -- Put a note in the place of each terminal in <dead>. The pair is on disk before the terminal is taken out.
 local function put_notes(session_id, name, dead, blocks, notes, file)
   local r = rex.exec({ SELF, "state", name }, { env = ENV, timeout = 10 })
-  if not (r and r.ok and r.stdout:match("^asleep")) then return end
+  -- "busy" is a sandbox on its way to sleep: Enter waits for that to end and then wakes it.
+  if not (r and r.ok and (r.stdout:match("^asleep") or r.stdout:match("^busy"))) then return end
   -- The steps of the last wake, which the note would show for a wake that is under way.
   os.remove(STATE .. "/sessions/" .. name .. ".waking")
   local view = rex.call("session.view", { session_id = session_id }) or {}

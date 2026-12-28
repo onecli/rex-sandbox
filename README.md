@@ -208,8 +208,7 @@ A connection never wakes a sandbox by accident: ssh to a sleeping session is ref
 with `api-fix is asleep`. Only `wake`, the palette's **Open** and Enter in a sleeping tab wake it.
 
 **When it is asleep, the tab says so.** With Rex 1.1 a sleeping session stays in your sidebar. The Rex app shows its
-tabs as failed, because their host cannot be reached. About a minute after the sandbox stopped, which is when
-Rex notices, a note that says `api-fix is asleep` takes the place of each terminal, in the same tab. Press Enter: the
+tabs as failed, because their host cannot be reached. Within seconds of the stop, however it was stopped, a note that says `api-fix is asleep` takes the place of each terminal, in the same tab. Press Enter: the
 note shows the steps while they happen (Boat starts the sandbox, the vault connects, Rex reconnects your
 terminals), and then your terminal is there again. The steps show in every tab of the sandbox, also when you
 wake it from the palette or a shell. The note is a pane on your computer. Close it and the terminal gets a new
