@@ -518,7 +518,7 @@ EOF
   printf '#!/bin/bash\nexec -a /x/bin/cursor-agent sleep 4\n' >"$tmp/bin/cursor-agent"
   noted() { # <agent and options> <what the note has after the folder>
     rm -f "$note"
-    env HOME="$home" PATH="$tmp/bin:$PATH" REX_BLOCK=block:7 A="$1" script -qec 'bash -c "cd $HOME/web; $A; true"' /dev/null >/dev/null 2>&1 </dev/null &
+    env HOME="$home" PATH="$tmp/bin:$PATH" REX_BLOCK=block:7 A="$1" script -qec 'bash -c "cd $HOME/web; eval \"$A\"; true"' /dev/null >/dev/null 2>&1 </dev/null &
     sleep 1
     remember save
     [ "$(cut -d"$(printf '\037')" -f3- "$note" | tr '\037' '|')" = "$home/web|$2" ] || fail "noting ${1%% *}" "$(tr '\037' '|' <"$note")"
@@ -528,5 +528,10 @@ EOF
   noted "opencode --model a/b" "opencode||--model a/b"
   noted "pi --provider x hello" "pi||--provider x"
   noted "cursor-agent" "cursor-agent||"
+  # From a home folder that Boat swapped away: noted by the name it has on every machine.
+  mkdir -p "$tmp/lazy/retired/home/web"
+  export LAZY="$tmp/lazy"
+  noted "cd $tmp/lazy/retired/home/web && pi" "pi||"
+  unset LAZY
   echo "ok (Codex, OpenCode, Pi and Cursor are noted as they run)"
 fi
