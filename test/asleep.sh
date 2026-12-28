@@ -355,7 +355,7 @@ EOF
   rm -f "$note"
   open block:8 before "$home/web" claude abc-1 "" >"$note"
   # shellcheck disable=SC2016
-  env HOME="$home" PATH="$tmp/bin:$PATH" REX_BLOCK=block:7 script -qec 'bash -c "cd $HOME/web; claude --model opus --resume abc-1 -- --effort; true"' /dev/null >/dev/null 2>&1 </dev/null &
+  env HOME="$home" PATH="$tmp/bin:$PATH" REX_BLOCK=block:7 script -qec 'bash -c "(cd $HOME/web; claude --model opus --resume abc-1 -- --effort; true); true"' /dev/null >/dev/null 2>&1 </dev/null &
   sleep 1.5
   remember save "" STOPPING=stopping
   ! grep -q block:7 "$note" || fail "a machine that stops" "it was noted"
@@ -363,5 +363,9 @@ EOF
   [ "$(grep block:7 "$note")" = "$(open block:7 now "$home/web" claude abc-1 "--model opus")" ] || fail "noting" "$(tr '\037' '|' <"$note")"
   echo "ok (what is open is noted: the conversation, the folder and the options, not the task)"
   wait
-  if [ "$(cut -d. -f1 /proc/uptime)" -lt 600 ]; then grep -q block:8 "$note" || fail "noting" "a terminal that is not back yet was forgotten"; fi
+  grep -q block:8 "$note" || fail "noting" "a terminal that is not back yet was forgotten"
+  echo "now $(($(date +%s) - 700))" >"$note.since"
+  remember save
+  ! grep -q block:8 "$note" || fail "noting" "a terminal that never came back is kept for good"
+  echo "ok (a terminal that is not back yet is remembered for ten minutes on the new machine)"
 fi

@@ -17,17 +17,22 @@ SEP=$'\037'
 lock() { exec 9>"$NOTE.lock" && { flock 9 || true; } 2>/dev/null; }
 boot() { cat "${BOOT_ID:-/proc/sys/kernel/random/boot_id}" 2>/dev/null; }
 
-# One terminal's programs: the login shell, and the one in front of it. Prints "<kind><SEP><what><SEP><options>".
+# One terminal's programs: the login shell, and the one in front of it. Prints
+# "<folder><SEP><kind><SEP><what><SEP><options>". An agent's folder is its own: the shell under it may be elsewhere.
 in_front() { # tty shell-pid
-  local pid stat comm args id opts="" a next=""
+  local pid comm dir args id opts="" a next=""
   # An agent wherever it is in front ("back" opens it one step deeper), else what the shell started itself.
-  read -r pid stat comm <<EOF
+  read -r pid comm <<EOF
 $(ps -t "$1" -o pid=,ppid=,stat=,comm= 2>/dev/null | awk -v p="$2" '
   $3 !~ /\+/ { next }
-  $4 == "claude" || $4 == "jcode" { agent = $1 " " $3 " " $4; exit }
-  $2 == p && first == "" { first = $1 " " $3 " " $4 }
+  $4 == "claude" || $4 == "jcode" { agent = $1 " " $4; exit }
+  $2 == p && first == "" { first = $1 " " $4 }
   END { print agent != "" ? agent : first }')
 EOF
+  dir=$(readlink "/proc/$2/cwd")
+  case "$comm" in claude | jcode) dir=$(readlink "/proc/$pid/cwd") ;; esac
+  case "$dir" in *$'\n'* | *"$SEP"*) dir=$HOME ;; esac
+  printf '%s%s' "$dir" "$SEP"
   [ -n "$pid" ] || { printf '%s%s' "$SEP" "$SEP"; return; }
   args=()
   while IFS= read -r -d '' a; do args+=("$a"); done 2>/dev/null <"/proc/$pid/cmdline"
@@ -54,7 +59,7 @@ EOF
 }
 
 save() {
-  local now pid tty block dir new="" seen="" line
+  local now pid tty block at since new="" seen="" line
   # While the machine stops, its programs end one by one. That is not you closing them.
   [ "$(systemctl is-system-running 2>/dev/null)" != stopping ] || return 0
   now=$(boot)
@@ -65,18 +70,19 @@ save() {
     [ -n "$block" ] || continue
     # Not noted anew before its shell has read what was there: "back" takes the old line out.
     if grep -q "^$block$SEP" "$NOTE" 2>/dev/null && ! grep -q "^$block$SEP$now$SEP" "$NOTE" && [ "$(ps -o etimes= -p "$pid" | tr -d ' ')" -lt 60 ]; then continue; fi
-    dir=$(readlink "/proc/$pid/cwd")
-    case "$dir" in *$'\n'* | *"$SEP"*) dir=$HOME ;; esac
-    new="$new$block$SEP$now$SEP$dir$SEP$(in_front "$tty" "$pid")
+    new="$new$block$SEP$now$SEP$(in_front "$tty" "$pid")
 "
     seen="$seen $block "
   done <<EOF
 $(ps -eo pid=,tty=,stat=,comm= | awk '$2 ~ /^pts/ && $3 ~ /s/ { print $1, $2 }')
 EOF
-  # Terminals that are not back yet keep their line, for ten minutes. One you closed on this machine loses it.
+  # Terminals that are not back yet keep their line, for ten minutes after the first round on this machine. (Not
+  # after its start: the machine can have been running before it was given this disk.) One you closed here loses it.
+  read -r at since 2>/dev/null <"$NOTE.since"
+  [ "$at" = "$now" ] || { since=$(date +%s); echo "$now $since" >"$NOTE.since"; }
   while IFS= read -r line; do
     case "$seen" in *" ${line%%"$SEP"*} "*) continue ;; esac
-    [ "$(cut -d. -f1 /proc/uptime)" -lt 600 ] || continue
+    [ $(($(date +%s) - since)) -lt 600 ] || continue
     case "$line" in *"$SEP$now$SEP"*) ;; ?*) new="$new$line
 " ;; esac
   done 2>/dev/null <"$NOTE"
@@ -102,8 +108,7 @@ EOF
   case "$kind" in
     claude)
       printf '  Opening your Claude Code conversation again\n'
-      # shellcheck disable=SC2206 # options that were read word by word above
-      set -f; args=($opts); set +f
+      read -ra args <<<"$opts"
       if [[ $what =~ ^[A-Za-z0-9-]+$ ]] && ls "$HOME"/.claude/projects/*/"$what.jsonl" >/dev/null 2>&1; then claude "${args[@]}" --resume "$what"; else claude "${args[@]}" --continue; fi
       ;;
     jcode)
@@ -123,9 +128,9 @@ hook() {
     grep -v 'project.sh --resume' "$f" >"$f.new" && cat "$f.new" >"$f"
     rm -f "$f.new"
   fi
-  grep -q 'rex-sandbox/remember.sh' "$f" 2>/dev/null ||
-    # shellcheck disable=SC2016 # it is the profile that expands it
-    printf '\n%s\n' 'case $- in *i*) [ ! -s ~/.config/rex-sandbox/open ] || { rs=$(mktemp); bash ~/.config/rex-sandbox/remember.sh back "$rs"; [ ! -s "$rs" ] || cd "$(cat "$rs")"; rm -f "$rs"; unset rs; } ;; esac' >>"$f"
+  grep -q 'rex-sandbox/remember.sh' "$f" 2>/dev/null && return 0
+  # shellcheck disable=SC2016 # it is the profile that expands it
+  printf '\n%s\n' 'case $- in *i*) [ ! -s ~/.config/rex-sandbox/open ] || { rs=$(mktemp); bash ~/.config/rex-sandbox/remember.sh back "$rs"; [ ! -s "$rs" ] || cd "$(cat "$rs")"; rm -f "$rs"; unset rs; } ;; esac' >>"$f"
 }
 
 case "${1:-}" in

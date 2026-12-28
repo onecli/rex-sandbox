@@ -1170,7 +1170,8 @@ wake_view() { # name
       case $k in
         0) label="Boat starts the sandbox" ;;
         1) label="The vault connects" ;;
-        2) label="Rex reconnects your terminals" ;;
+        # Rex tries a host it lost again by a clock of its own. Nothing asked of it makes it try sooner.
+        2) label="Rex reconnects your terminals"; [ "$n" -lt 3 ] || label="$label (up to 30 s)" ;;
       esac
       if [ $((k + 1)) -lt "$n" ]; then
         took=$((starts[k + 1] - starts[k]))
