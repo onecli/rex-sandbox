@@ -523,6 +523,7 @@ ten small functions, listed at the top of the file. Write a file beside it with 
 
 ```sh
 sh test/check.sh                                                     # the plugin loads, with every option, and the door and the tab helper compile
+sh test/door.sh                                                      # the picture in New Session's tab: both ways of drawing, three sizes, made and failed (needs python3)
 sh test/install.sh                                                   # the installer, in pretend home folders
 sh test/relay.sh                                                     # the relay, against a service on this computer
 sh test/pack.sh                                                      # the first command: what is sent, and its size

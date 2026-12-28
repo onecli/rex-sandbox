@@ -79,8 +79,8 @@ sub mix {
 }
 my @SKY = map { C($_) } ('#241a63', '#3d1f85', '#6a2a9c', '#a2379a', '#d9507f', '#f0835c');
 my ($FAR, $NEAR, $FLOOR, $FLOORHI) = map { C($_) } ('#0a4d2b', '#073a21', '#052c1a', '#0a4528');
-my ($DARK, $BODY, $SIDE, $TRIM, $GLOW) = map { C($_) } ('#04261a', '#083a24', '#05301c', '#1f8d55', '#2fbf6f');
-my ($LIGHT, $CREAM, $WHITE, $WHITEDK, $OUTLINE) = map { C($_) } ('#93e3b4', '#ecf8f0', '#f4fbf7', '#cfe6d9', '#03180f');
+my ($DARK, $BODY, $SIDE, $TRIM) = map { C($_) } ('#04261a', '#083a24', '#05301c', '#1f8d55');
+my ($LIGHT, $CREAM, $WHITE, $OUTLINE) = map { C($_) } ('#93e3b4', '#ecf8f0', '#f4fbf7', '#03180f');
 my ($GOLD, $GOLDHI, $GOLDDK) = map { C($_) } ('#ffd75e', '#fff4c2', '#c2901d');
 my ($RC, $RP, $RV, $RE, $BOXB, $BOXS, $INK) = map { C($_) } ('#fdf0ea', '#f4b6d6', '#c594ea', '#35186a', '#1c1440', '#120c2e', '#0c0820');
 my ($FG, $DIM, $DIM2, $GREEN, $YELLOW, $RED) = ($CREAM, C('#8e86b5'), C('#b8b1d8'), $LIGHT, C('#f2cf6b'), C('#ff8a7a'));
@@ -667,9 +667,10 @@ sub flush {
         if (!grep { ($_ // 0) != $b } @c) { ($g, $f) = (' ', -1) }
         else {
           # A cell shows two colors: the two it has most of. Any other goes to the nearer of the two.
+          # ($::a and $::b are sort's own: $b here is the cell's background.)
           my %n;
           $n{$_ // 0}++ for @c;
-          ($b, $f) = sort { $n{$b} <=> $n{$a} || $a <=> $b } keys %n;
+          ($b, $f) = sort { $n{$::b} <=> $n{$::a} || $::a <=> $::b } keys %n;
           my $bits = 0;
           for my $j (0 .. $n - 1) {
             my $c = $c[$j] // 0;

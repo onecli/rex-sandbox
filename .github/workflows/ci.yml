@@ -17,7 +17,7 @@ jobs:
     timeout-minutes: 10
     env:
       BASH_FILES: bin/rex-sandbox examples/custom.sh providers/boat.sh sandbox/rex-sandbox-watch sandbox/setup.sh
-      SH_FILES: install.sh test/check.sh test/install.sh test/pack.sh test/relay.sh
+      SH_FILES: install.sh test/check.sh test/door.sh test/install.sh test/pack.sh test/relay.sh
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -66,6 +66,9 @@ jobs:
 
       - name: The plugin loads, with every option, and the door and the tab helper compile
         run: sh test/check.sh
+
+      - name: The picture in New Session's tab, both ways of drawing, three sizes, made and failed
+        run: sh test/door.sh
 
       - name: The installer, in pretend home folders
         run: sh test/install.sh
