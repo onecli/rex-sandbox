@@ -288,7 +288,7 @@ echo "ok (the steps of a wake show while it is under way, with how long each too
 # ---- what was open, opened again (sandbox/remember.sh)
 
 mkdir -p "$tmp/bin"
-for a in claude jcode; do
+for a in claude jcode codex opencode pi cursor-agent; do
   printf '#!/bin/sh\necho "$(basename "$0") $* in $(basename "$PWD")" >>"$HOME/ran"\n' >"$tmp/bin/$a"
 done
 printf '#!/bin/sh\necho "${STOPPING:-running}"\n' >"$tmp/bin/systemctl"
@@ -323,7 +323,7 @@ ran() { cat "$home/ran" 2>/dev/null || true; }
   open block:6 before "$home/web" claude 'x;touch /tmp/no' ""
 } >"$note"
 login block:1
-[ "$(ran)" = "claude --model opus[1m] --permission-mode auto --resume abc-1 in web" ] || fail "claude" "$(ran)"
+[ "$(ran)" = "claude --resume abc-1 --model opus[1m] --permission-mode auto in web" ] || fail "claude" "$(ran)"
 grep -q '^at web$' "$tmp/out" || fail "claude" "the shell after it is not in its folder: $(cat "$tmp/out")"
 login block:1
 [ -z "$(ran)" ] || fail "claude" "opened twice: $(ran)"
@@ -331,6 +331,27 @@ echo "ok (Claude Code: the same conversation, folder and options, once)"
 login block:2
 [ "$(ran)" = "jcode --resume session_x_1 in web" ] || fail "jcode" "$(ran)"
 echo "ok (jcode: the same conversation)"
+{
+  open block:11 before "$home/web" codex 0198aaaa-bbbb-cccc-dddd-eeeeffff0000 "--sandbox workspace-write"
+  open block:12 before "$home/web" codex "" ""
+  open block:13 before "$home/web" opencode "" "--model a/b"
+  open block:14 before "$home/web" pi "" ""
+  open block:15 before "$home/web" cursor-agent "" ""
+} >>"$note"
+want() { login "$1"; [ "$(ran)" = "$2 in web" ] || fail "$1" "$(ran)"; }
+want block:11 "codex resume 0198aaaa-bbbb-cccc-dddd-eeeeffff0000 --sandbox workspace-write"
+want block:12 "codex resume --last"
+want block:13 "opencode --continue --model a/b"
+want block:14 "pi --continue"
+want block:15 "cursor-agent --continue"
+echo "ok (Codex, OpenCode, Pi and Cursor continue theirs, with their options)"
+cp "$tmp/bin/pi" "$tmp/pi"
+printf '#!/bin/sh\necho "pi $*" >>"$HOME/ran"\n[ $# = 0 ]\n' >"$tmp/bin/pi"
+open block:16 before "$home/web" pi "" "" >>"$note"
+login block:16
+[ "$(ran | tr '\n' ,)" = "pi --continue,pi ," ] || fail "no conversation yet" "$(ran)"
+mv "$tmp/pi" "$tmp/bin/pi"
+echo "ok (an agent with no conversation yet just opens)"
 login block:3
 [ -z "$(ran)" ] && grep -q 'pnpm dev' "$tmp/out" && grep -q '^at web$' "$tmp/out" || fail "a program" "$(cat "$tmp/out")"
 echo "ok (another program is named and not started, in its folder)"
@@ -343,6 +364,37 @@ login block:6
 login block:9
 [ -z "$(ran)" ] || fail "a new terminal" "$(ran)"
 echo "ok (a folder that is gone, the same start of the machine, an odd id, a new terminal)"
+
+# The list of what starts again.
+cat >"$tmp/bin/systemd-run" <<'EOF'
+#!/bin/sh
+while [ "$1" != bash ]; do
+  case "$1" in --working-directory=*) cd "${1#*=}" || exit 1 ;; esac
+  shift
+done
+"$@"
+EOF
+chmod +x "$tmp/bin/systemd-run"
+mkdir -p "$home/a b" "$home/c"
+(cd "$home/a b" && remember keep 'echo one >started' && remember keep 'echo one >started') >/dev/null
+(cd "$home/c" && remember keep 'exit 3' && remember keep 'pwd >started; echo said') >/dev/null
+[ "$(wc -l <"$home/.config/rex-sandbox/keep" | tr -d ' ')" = 3 ] || fail "keep" "$(cat "$home/.config/rex-sandbox/keep")"
+rm -f "$note.since"
+remember save
+[ ! -e "$home/c/started" ] || fail "keep" "started although the sandbox was never away"
+remember save
+echo later >"$tmp/boot"
+remember save
+[ -e "$home/a b/started" ] && [ "$(basename "$(cat "$home/c/started")")" = c ] || fail "keep" "not started: $(ls "$home/a b" "$home/c")"
+grep -q said "$home/.config/rex-sandbox/keep-3.log" || fail "keep" "no log"
+rm "$home/c/started"
+remember save
+[ ! -e "$home/c/started" ] || fail "keep" "started twice on one machine"
+(cd "$home/c" && remember drop)
+[ "$(remember kept)" = "$(printf '%s\techo one >started' "$(cd "$home/a b" && pwd)")" ] || fail "drop" "$(remember kept)"
+echo now >"$tmp/boot"
+rm -f "$note.since" "$home/.config/rex-sandbox/keep"
+echo "ok (what is on the list starts once on each new machine, each in its folder, and one that fails stops no other)"
 
 # Noting it reads /proc, so on Linux only (CI runs both).
 if [ -r /proc/self/environ ] && command -v script >/dev/null 2>&1; then

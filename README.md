@@ -220,10 +220,14 @@ another machine and its programs are gone, so each terminal is brought back by w
 (`sandbox/remember.sh`, every 20 seconds, kept in the sandbox only):
 
 - Every terminal is in the folder it was in.
-- Claude Code and jcode open the same conversation again, in whichever tab, also when you started them by hand.
-  Claude Code keeps its `--model`, `--permission-mode` and `--effort`, and `--dangerously-skip-permissions`. It
-  waits for you and does not go on by itself. An agent you had quit stays quit.
-- Another program, such as a development server, is named and not started again.
+- Coding agents open their conversation again, in whichever tab, also when you started them by hand: Claude Code,
+  jcode and Codex the very one that was open, OpenCode, Pi and Cursor the newest one of that folder. They keep how
+  they were started (the model, the permission or approval mode). They wait for you and do not go on by themselves.
+  An agent you had quit stays quit.
+- Another program, such as a development server, is named and not started again, unless you list it. In its folder:
+  `bash ~/.config/rex-sandbox/remember.sh keep ./demo.sh`. The list belongs to the sandbox, each line has a folder and a
+  command, and they start side by side with a log each (`~/.config/rex-sandbox/keep-<n>.log`). `kept` shows the list and
+  `drop` takes the lines of the folder off it. Give each its own port.
 - What was on the screen of a plain shell, and `/tmp`, are gone.
 
 A sandbox made with an older version gets this at its next wake, so it works from the sleep after that.

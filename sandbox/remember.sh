@@ -6,12 +6,18 @@
 #   remember.sh back   run by a new login shell (see hook): go to the folder its terminal was in, and open the
 #                      agent's conversation again. Any other program that ran is named, not started
 #   remember.sh hook   put that line into the login shell's profile, once
+#   remember.sh keep <command...>   start this command again, from the folder you are in, each time the sandbox comes
+#                      back on another machine: a demo, a development server. It does not start it now
+#   remember.sh drop [command...]   take it off that list, or everything of this folder
+#   remember.sh kept   show the list
 #
 # The note, ~/.config/rex-sandbox/open, has a line per terminal, its fields divided by the character 0x1f:
-#   terminal, start of the machine, folder, claude|jcode|run|"", conversation or command, claude's options
-# Its values are data: none of them is ever run as code.
+#   terminal, start of the machine, folder, claude|codex|...|run|"", conversation or command, the agent's options
+# Its values are data: none of them is ever run as code. The list of "keep", ~/.config/rex-sandbox/keep, is the
+# opposite: a folder and a command per line, there to be run.
 C=$HOME/.config/rex-sandbox
 NOTE=$C/open
+KEEP=$C/keep
 SEP=$'\037'
 # One at a time: the terminals of a sandbox come back together, beside the watcher's round.
 lock() { exec 9>"$NOTE.lock" && { flock 9 || true; } 2>/dev/null; }
@@ -23,39 +29,73 @@ in_front() { # tty shell-pid
   local pid comm dir args id opts="" a next=""
   # An agent wherever it is in front ("back" opens it one step deeper), else what the shell started itself.
   read -r pid comm <<EOF
-$(ps -t "$1" -o pid=,ppid=,stat=,comm= 2>/dev/null | awk -v p="$2" '
+$(ps -t "$1" -o pid=,ppid=,stat=,comm=,args= 2>/dev/null | awk -v p="$2" '
   $3 !~ /\+/ { next }
-  $4 == "claude" || $4 == "jcode" { agent = $1 " " $4; exit }
+  $4 ~ /^(claude|jcode|codex|opencode|pi)$/ { agent = $1 " " $4; exit }
+  $5 ~ /\/cursor-agent$/ { agent = $1 " cursor-agent"; exit }
   $2 == p && first == "" { first = $1 " " $4 }
   END { print agent != "" ? agent : first }')
 EOF
   dir=$(readlink "/proc/$2/cwd")
-  case "$comm" in claude | jcode) dir=$(readlink "/proc/$pid/cwd") ;; esac
+  case "$comm" in claude | jcode | codex | opencode | pi | cursor-agent) dir=$(readlink "/proc/$pid/cwd") ;; esac
   case "$dir" in *$'\n'* | *"$SEP"*) dir=$HOME ;; esac
   printf '%s%s' "$dir" "$SEP"
   [ -n "$pid" ] || { printf '%s%s' "$SEP" "$SEP"; return; }
   args=()
   while IFS= read -r -d '' a; do args+=("$a"); done 2>/dev/null <"/proc/$pid/cmdline"
+  # The conversation, for those that say which one is open. The others continue the newest one of the folder.
   case "$comm" in
-    claude)
-      id=$(jq -r '.sessionId // empty' "$HOME/.claude/sessions/$pid.json" 2>/dev/null)
-      # Only options that say how it runs. What it was asked is in the conversation already.
-      for a in "${args[@]}"; do
-        if [ -n "$next" ]; then opts="$opts $next $a" next=""; continue; fi
-        case "$a" in
-          --) break ;;
-          --model | --permission-mode | --effort) next=$a ;;
-          --model=* | --permission-mode=* | --effort=* | --dangerously-skip-permissions) opts="$opts $a" ;;
-        esac
-      done
-      printf 'claude%s%s%s%s' "$SEP" "$id" "$SEP" "${opts# }"
+    claude) id=$(jq -r '.sessionId // empty' "$HOME/.claude/sessions/$pid.json" 2>/dev/null) ;;
+    jcode) id=$(head -1 "$HOME/.jcode/client_sessions/$pid" 2>/dev/null) ;;
+    codex) id=$(readlink "/proc/$pid/fd/"* 2>/dev/null | sed -nE 's/.*\/rollout-.*-([0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12})\.jsonl$/\1/p' | head -1) ;;
+    opencode | pi | cursor-agent) id="" ;;
+    *)
+      printf 'run%s%s%s' "$SEP" "$(printf '%s ' "${args[@]}" | tr '\n\037' '  ' | cut -c1-200 | sed 's/ *$//')" "$SEP"
+      return
       ;;
-    jcode)
-      id=$(head -1 "$HOME/.jcode/client_sessions/$pid" 2>/dev/null)
-      printf 'jcode%s%s%s' "$SEP" "$id" "$SEP"
-      ;;
-    *) printf 'run%s%s%s' "$SEP" "$(printf '%s ' "${args[@]}" | tr '\n\037' '  ' | cut -c1-200 | sed 's/ *$//')" "$SEP" ;;
   esac
+  # Only options that say how it runs. What it was asked is in the conversation already.
+  for a in "${args[@]}"; do
+    if [ -n "$next" ]; then opts="$opts $next $a" next=""; continue; fi
+    case "$comm:$a" in
+      *:--) break ;;
+      claude:--model | claude:--permission-mode | claude:--effort) next=$a ;;
+      claude:--model=* | claude:--permission-mode=* | claude:--effort=* | claude:--dangerously-skip-permissions) opts="$opts $a" ;;
+      codex:-m | codex:--model | codex:-s | codex:--sandbox | codex:-a | codex:--ask-for-approval | codex:-p | codex:--profile) next=$a ;;
+      codex:--model=* | codex:--sandbox=* | codex:--ask-for-approval=* | codex:--profile=* | codex:--full-auto | codex:--dangerously-bypass-approvals-and-sandbox) opts="$opts $a" ;;
+      opencode:-m | opencode:--model | opencode:--agent | pi:--model | pi:--provider | cursor-agent:--model) next=$a ;;
+      opencode:--model=* | opencode:--agent=* | pi:--model=* | pi:--provider=* | cursor-agent:--model=* | cursor-agent:--force) opts="$opts $a" ;;
+    esac
+  done
+  printf '%s%s%s%s%s' "$comm" "$SEP" "$id" "$SEP" "${opts# }"
+}
+
+keep() { # command...
+  local line="$PWD$SEP$*"
+  [ $# -gt 0 ] || { echo "usage: remember.sh keep <command...>" >&2; return 1; }
+  case "$line" in *$'\n'*) echo "one line, please: put it in a script" >&2; return 1 ;; esac
+  grep -qxF -- "$line" "$KEEP" 2>/dev/null || (umask 077; printf '%s\n' "$line" >>"$KEEP")
+  echo "Starts again after a long sleep, in $PWD: $*"
+}
+drop() { # [command...]
+  [ -f "$KEEP" ] || return 0
+  if [ $# -gt 0 ]; then grep -vxF -- "$PWD$SEP$*" "$KEEP" >"$KEEP.new"
+  else D="$PWD$SEP" awk 'index($0, ENVIRON["D"]) != 1' "$KEEP" >"$KEEP.new"; fi
+  mv "$KEEP.new" "$KEEP"
+}
+kept() { [ ! -f "$KEEP" ] || tr '\037' '\t' <"$KEEP"; }
+
+# Start what is on the list, each in its folder and by itself, so that one that fails stops no other. As a service of
+# yours, because what the watcher starts ends with the watcher. Its output is in ~/.config/rex-sandbox/keep-<n>.log.
+start_kept() {
+  local dir cmd n=0
+  while IFS=$SEP read -r dir cmd; do
+    n=$((n + 1))
+    [ -n "$cmd" ] && [ -d "$dir" ] || continue
+    XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)} systemd-run --user --quiet --collect --unit "rex-sandbox-keep-$n" \
+      -p RemainAfterExit=yes -p KillMode=process --working-directory="$dir" \
+      bash -lc 'exec >"$1" 2>&1; eval "$2"' keep "$C/keep-$n.log" "$cmd" </dev/null >/dev/null 2>&1
+  done 2>/dev/null <"$KEEP"
 }
 
 save() {
@@ -79,7 +119,11 @@ EOF
   # Terminals that are not back yet keep their line, for ten minutes after the first round on this machine. (Not
   # after its start: the machine can have been running before it was given this disk.) One you closed here loses it.
   read -r at since 2>/dev/null <"$NOTE.since"
-  [ "$at" = "$now" ] || { since=$(date +%s); echo "$now $since" >"$NOTE.since"; }
+  if [ "$at" != "$now" ]; then
+    since=$(date +%s)
+    echo "$now $since" >"$NOTE.since"
+    [ -z "$at" ] || start_kept
+  fi
   while IFS= read -r line; do
     case "$seen" in *" ${line%%"$SEP"*} "*) continue ;; esac
     [ $(($(date +%s) - since)) -lt 600 ] || continue
@@ -105,18 +149,31 @@ EOF
   cd "$dir" 2>/dev/null || cd "$HOME" || return 0
   # The folder for the login shell that ran this.
   [ -z "${1:-}" ] || pwd >"$1"
+  read -ra args <<<"$opts"
   case "$kind" in
     claude)
-      printf '  Opening your Claude Code conversation again\n'
-      read -ra args <<<"$opts"
-      if [[ $what =~ ^[A-Za-z0-9-]+$ ]] && ls "$HOME"/.claude/projects/*/"$what.jsonl" >/dev/null 2>&1; then claude "${args[@]}" --resume "$what"; else claude "${args[@]}" --continue; fi
+      if [[ $what =~ ^[A-Za-z0-9-]+$ ]] && ls "$HOME"/.claude/projects/*/"$what.jsonl" >/dev/null 2>&1; then again "Claude Code" claude --resume "$what"; else again "Claude Code" claude --continue; fi
       ;;
-    jcode)
-      printf '  Opening your jcode conversation again\n'
-      if [[ $what =~ ^[A-Za-z0-9_-]+$ ]]; then jcode --resume "$what"; else jcode; fi
+    jcode) if [[ $what =~ ^[A-Za-z0-9_-]+$ ]]; then again jcode jcode --resume "$what"; else jcode; fi ;;
+    codex) if [[ $what =~ ^[0-9a-f-]+$ ]]; then again Codex codex resume "$what"; else again Codex codex resume --last; fi ;;
+    opencode) again OpenCode opencode --continue ;;
+    pi) again Pi pi --continue ;;
+    cursor-agent) again Cursor cursor-agent --continue ;;
+    run)
+      what=$(printf '%s' "$what" | tr -d '\000-\037')
+      if grep -qF -- "$dir$SEP" "$KEEP" 2>/dev/null; then printf '  The sandbox slept. This was running here: %s\n  What you listed for this folder was started again in the background (remember.sh kept).\n' "$what"
+      else printf '  The sandbox slept. This was running here and was not started again:\n  %s\n' "$what"; fi
       ;;
-    run) printf '  The sandbox slept. This was running here and was not started again:\n  %s\n' "$(printf '%s' "$what" | tr -d '\000-\037')" ;;
   esac
+}
+
+# Open a conversation again with the options it had (args, from "back"). One that ends at once with an error, as
+# when nothing had been said yet, gives way to the agent as it starts by itself.
+again() { # name command...
+  local t=$SECONDS name=$1
+  shift
+  printf '  Opening your %s conversation again\n' "$name"
+  "$@" ${args[@]+"${args[@]}"} || { [ $((SECONDS - t)) -ge 3 ] || "$1" ${args[@]+"${args[@]}"}; }
 }
 
 hook() {
@@ -136,4 +193,5 @@ hook() {
 case "${1:-}" in
   save | hook) "$1" ;;
   back) back "${2:-}" ;;
+  keep | drop | kept) "$@" ;;
 esac
