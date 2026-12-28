@@ -105,11 +105,15 @@ has a sandbox's session, and ends a minute or two after the last one. A session 
 carries the sandbox's name: renamed, its new tabs stay on your computer.
 
 **New Session** takes the app to the new session at once, before the sandbox exists. Its first tab, titled
-"Starting api-fix", draws a vault door in pixels with one gold bolt for each step, and the steps with their
-times beside it. Each bolt draws back when its step is done, the door swings open on the sandbox's prompt,
-and the tab gives way to the sandbox's own tab, which opened behind it: 5 to 12 seconds in our tests. On a
-narrow screen, such as a phone, the door stands above the words, and in a very small tab only the words
-show. The door takes about a quarter of one core while it draws, and needs `perl`, which a Mac has.
+"Starting api-fix", draws a scene in small pixels: Rex's dinosaur under a dusk sky in Rex's colors, the OneCLI vault of
+[onecli.sh](https://onecli.sh) and the sandbox on its cloud, with the steps and their times beside it. Each step moves one thing. The
+sandbox is built row by row, Rex and OneCLI drop into it, the vault's door opens on its keys (they stay
+inside) while a pipe carries sealed calls to the sandbox, and the dinosaur runs over to it. Then the
+sandbox's screen grows into its prompt, and the tab gives way to the sandbox's own tab, which opened
+behind it: 5 to 12 seconds in our tests. On a narrow screen, such as a phone, the scene stands above the
+words, and in a very small tab only the words show. The scene takes about a quarter of one core while it draws, and needs `perl`, which a Mac has.
+The scene is drawn with the sextant characters (six small pixels to a cell), which a terminal has to draw
+itself: `REX_SANDBOX_LOADER=blocks` draws it coarser, with half blocks that every terminal has, and
 `REX_SANDBOX_LOADER=plain` shows the steps as lines instead.
 
 Ctrl-C in that tab, or closing it, stops the making and removes what was made so far. When something fails,
@@ -213,7 +217,7 @@ require("rex_sandbox").setup{
 | | | `BOAT_ENVIRONMENT` | `rex-sandbox`, made for you |
 | | | `KIND` | `claude` (the agent OneCLI sets the session up for) |
 | | | `TABS` | `auto`: the tab on your computer's Rex when it is 1.1 or later. `sandbox`: the 1.0 way |
-| | | `LOADER` | `door`: New Session's tab draws the vault door. `plain`: the steps as lines |
+| | | `LOADER` | `door`: New Session's tab draws the scene. `blocks`: the scene in coarser pixels, for a terminal without sextant characters. `plain`: the steps as lines |
 | `cli` | | | `rex-sandbox` |
 | `label`, `category`, `keys` | | | how the actions are named, grouped and bound |
 
@@ -475,7 +479,14 @@ kept Rex 1.0.1 as their own server, and that was enough for them.
   4 seconds in: within a second nothing of it was left at Boat, OneCLI, the Rex server or this computer.
   `REX_SANDBOX_LOADER=plain`, given as a variable only, reached the tab and showed the lines. Also seen,
   with a stand-in for the making: a phone's 46 by 44 and an 80 by 24 tab. The door used 2.8 seconds of CPU
-  in 12 seconds, 12 MB of memory, and wrote 88 KB a second to the tab.
+  in 12 seconds, 12 MB of memory, and wrote 88 KB a second to the tab. The scene that replaced the door
+  (28 December, a Mac, Rex server 1.1.0-preview.4): a session made live in 4.8 seconds with the four steps
+  and their times, "is ready", and the sandbox's tab left in the session. A vault that does not exist: the
+  cross on the second step, OneCLI's reason, "sandbox … deleted" and "Nothing was left behind". In both the
+  app was on another session, so the tab stayed 80 by 24 and showed the words alone. A Rex terminal made at
+  142 by 47 held the scene as 47 rows of 142 cells, each sextant one cell wide. Not seen yet: the scene as the
+  Rex app draws it. It was looked at only in a terminal of our own (142 by 47, a phone's 46 by 44, a failure,
+  `blocks`, and a tab growing from 80 by 24 in the middle of a run), where it writes about 175 KB a second.
 - **New terminals in a sandbox's session** (27 December, the same server, terminals made through the API
   with no host, as the app's New Tab makes them): a new tab and a split were on the sandbox 0.5 to 0.7
   seconds after they were made (0.2 seconds before the provider was asked first), in the same window and
