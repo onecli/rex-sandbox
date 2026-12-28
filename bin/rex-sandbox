@@ -540,7 +540,8 @@ tab_forward() {
 
 # The tab of start_in_tab. The work runs in a session of its own: closing the tab stops the work, which then
 # removes what it made, and Ctrl-C stops it too. With perl it shows a vault door with a bolt per step
-# (bin/rex-sandbox-door), else the steps as lines (REX_SANDBOX_LOADER=plain asks for those). Done: the
+# (bin/rex-sandbox-door), else the steps as lines (REX_SANDBOX_LOADER=plain asks for those, and blocks for the
+# scene in coarser pixels). Done: the
 # sandbox's tab, open behind this one, comes forward, and this tab ends, so Rex closes it. Anything else: say
 # so, wait for Enter, and close the session.
 tab_view() { # name [options of new...]
@@ -553,7 +554,7 @@ tab_view() { # name [options of new...]
     # The door stops the work on Ctrl-C and when the tab closes. Bash runs a trap only after the door ends.
     trap ':' INT
     trap 'exit 129' HUP TERM
-    REX_SANDBOX_TAB_STATUS=$st REX_SANDBOX_TAB_VIEWER=$$ perl "$ROOT/bin/rex-sandbox-door" "$name" "$dir" \
+    REX_SANDBOX_TAB_STATUS=$st REX_SANDBOX_TAB_VIEWER=$$ REX_SANDBOX_LOADER="${REX_SANDBOX_LOADER:-door}" perl "$ROOT/bin/rex-sandbox-door" "$name" "$dir" \
       "$SELF" new "$name" "$@" --tab-of "$TAB_SID"
     r=$(cat "$st" 2>/dev/null)
     rm -rf "$dir"
