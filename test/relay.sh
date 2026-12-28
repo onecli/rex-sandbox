@@ -113,6 +113,20 @@ rm "$tmp/asked"
 [ ! -e "$tmp/asked" ] || fail "it asked although the sandbox had answered"
 echo "ok ($case)"
 
+# The far side closes while the question is under way: that does not hold up the end.
+case=closed-while-asking
+printf '#!/bin/sh\nexec sleep 9\n' >"$tmp/ask"
+rm -f "$tmp/port3"
+perl -MIO::Socket::INET -e '
+  my $s = IO::Socket::INET->new(Listen => 1, LocalAddr => "127.0.0.1", LocalPort => 0) or die "$!";
+  open my $p, ">", "$ARGV[0]/port3.tmp" or die; print $p $s->sockport; close $p; rename "$ARGV[0]/port3.tmp", "$ARGV[0]/port3";
+  my $c = $s->accept; sleep 5;' "$tmp" &
+while [ ! -s "$tmp/port3" ]; do sleep 0.05; done
+t=$(date +%s)
+(printf hello; sleep 7) | perl "$relay" 127.0.0.1 "$(cat "$tmp/port3")" "$tmp/ask" >/dev/null
+[ $(($(date +%s) - t)) -le 8 ] || fail "it waited for the question: $(($(date +%s) - t)) s"
+echo "ok ($case)"
+
 # A perl without the modules it needs hands over to nc, with the address alone.
 case=no-modules
 mkdir -p "$tmp/lib" "$tmp/nc"

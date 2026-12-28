@@ -1111,7 +1111,7 @@ cmd_delete() {
   why=$(provider_delete "$id") || say "the sandbox $id could not be deleted (${why:-the provider refused}). Check your provider"
   use_rex && rex_forget_tabs "$name"
   use_rex && "$REX" hosts remove "$name" >/dev/null 2>&1
-  rm -f "$(session_file "$name")" "$STATE/sessions/$name.refused" "$STATE/sessions/$name.waking" "$STATE/sessions/$name".*.asleep "$STATE/sessions/$name.project" "$STATE/ssh.d/$name.conf" "$STATE/known_hosts.d/$name"
+  rm -f "$(session_file "$name")" "$STATE/sessions/$name.refused" "$STATE/sessions/$name.waking" "$STATE/sessions/$name".*.asleep "$STATE/sessions/$name".*.programs "$STATE/sessions/$name.project" "$STATE/ssh.d/$name.conf" "$STATE/known_hosts.d/$name"
   echo "$name is deleted"
 }
 
@@ -1129,9 +1129,10 @@ cmd_asleep() { # name [program]
     (exec -a "$2" perl -e '$SIG{$_} = "IGNORE" for qw(INT TSTP); system(@ARGV); exit($? >> 8)' "$SELF" asleep "$1")
     exit
   fi
-  local name=$1 key hid why="" view
+  local name=$1 key hid why="" view out
   have_session "$name"
-  trap 'kill "$view" 2>/dev/null; printf "\033[?25h"' EXIT
+  out=$(mktemp "${TMPDIR:-/tmp}/rex-sandbox.XXXXXX")
+  trap 'kill "$view" 2>/dev/null; rm -f "$out"; printf "\033[?25h"' EXIT
   while :; do
     asleep_note "$name" "$why"
     # Whoever wakes it, here or from another tab or the palette: the steps show in every tab of it.
@@ -1143,12 +1144,14 @@ cmd_asleep() { # name [program]
     # What was typed before Enter, into a tab that looked like a terminal, is not for anyone.
     IFS= read -rs key || exit 0
     hid=$("$REX" api call hosts.list 2>/dev/null | jq -r --arg l "$name" '[.hosts[]? | select(.label == $l) | .id][0] // empty')
+    # In a session of its own: this note closes as soon as its terminal is back, and the wake has more to do then.
     if [ -n "$hid" ] && "$REX" block ls -s "${REX_BLOCK:-}" --json 2>/dev/null | jq -e --arg h "$hid" 'any(.blocks[]?; .host == $h)' >/dev/null; then
       # The tab ends when "tabs" sees the others come back. Should it not, it ends by itself.
-      why=$("$SELF" wake "$name" 2>&1 >/dev/null) && { sleep 45; exit 0; }
+      at_once detached "$SELF" wake "$name" </dev/null 2>"$out" >/dev/null && { sleep 45; exit 0; }
     else
-      why=$("$SELF" wake "$name" --into-tab 2>&1 >/dev/null) && exit 0
+      at_once detached "$SELF" wake "$name" --into-tab </dev/null 2>"$out" >/dev/null && exit 0
     fi
+    why=$(cat "$out")
     kill "$view" 2>/dev/null
     wait "$view" 2>/dev/null
     why=$(printf '%s' "$why" | tail -1 | sed 's/^rex-sandbox: //')

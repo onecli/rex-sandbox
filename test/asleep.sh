@@ -151,6 +151,11 @@ tabs "the note runs under the name of the agent that was open, for its icon" '
   ask()
   lost()
   is("a shell", opened[2], "Asleep api-fix in w1:rex-sandbox asleep api-fix")'
+tabs "the name is known after the helper started again, too" '
+  local f = io.open(fake.args.state .. "/sessions/api-fix.s1.programs", "w")
+  f:write("t1 codex\n") f:close()
+  lost()
+  is("opened", opened[1], "Asleep api-fix in w1:rex-sandbox asleep api-fix codex")'
 tabs "two tabs: each has its note, and you stay on yours" '
   local t2 = { block_id = "t2", label = "shell", host = "h1", window_id = "w2" }
   blocks[2], focus.w2, active = t2, "t2", "w2"
@@ -261,6 +266,15 @@ tabs "its own tab is left on this computer" '
 
 # asleep <1: a tab of the sandbox is left, 0: none> <how wake ends, one per try> <keys>: runs the tab. The calls
 # of rex-sandbox land in $tmp/calls.
+cat >"$tmp/fake-self" <<'EOF'
+#!/bin/sh
+echo "$*" >>"$T/calls"
+[ -z "${SLOW:-}" ] || { sleep 2; echo done >>"$T/calls"; }
+e=$(echo "$ENDS" | cut -d" " -f"$(wc -l <"$T/calls" | tr -d ' ')")
+[ "$e" = 0 ] || echo "rex-sandbox: Boat said no" >&2
+exit "$e"
+EOF
+chmod +x "$tmp/fake-self"
 asleep() {
   rm -f "$tmp/calls"
   mkdir -p "$tmp/state/sessions"
@@ -269,9 +283,8 @@ asleep() {
     . "$HERE/bin/rex-sandbox" || exit 1
     fake_rex() { case "$*" in *hosts.list*) echo "{\"hosts\":[{\"id\":\"h1\",\"label\":\"api-fix\"}]}" ;;
       *"block ls"*) [ "$LEFT" = 1 ] && echo "{\"blocks\":[{\"host\":\"h1\"}]}" || echo "{\"blocks\":[{}]}" ;; esac; }
-    fake_self() { echo "$*" >>"$T/calls"; n=$(($(wc -l <"$T/calls"))); e=$(echo "$ENDS" | cut -d" " -f"$n"); [ "$e" = 0 ] || echo "rex-sandbox: Boat said no" >&2; return "$e"; }
     sleep() { :; }
-    REX=fake_rex SELF=fake_self
+    REX=fake_rex SELF=$T/fake-self
     cmd_asleep api-fix' >"$tmp/out" 2>&1 || fail "asleep" "$(cat "$tmp/out")"
 }
 calls() { [ -f "$tmp/calls" ] && tr '\n' ',' <"$tmp/calls" || true; }
@@ -287,6 +300,16 @@ echo "ok (no tab of the sandbox left: a new terminal takes its place)"
 asleep 1 '1 0' '\n\n'
 [ "$(calls)" = "wake api-fix,wake api-fix," ] && grep -q 'Boat said no' "$tmp/out" || fail "a wake that fails" "$(cat "$tmp/out")"
 echo "ok (a wake that fails is said, and Enter tries again)"
+
+# The note closes while the wake is under way, as when its terminal is back first: the wake goes on.
+rm -f "$tmp/calls"
+printf '\n' >"$tmp/enter"
+SLOW=1 HERE="$here" LEFT=1 ENDS="0 0" T=$tmp REX_SANDBOX_HOME="$tmp/state" perl -e '
+  use POSIX; my $p = fork; if (!$p) { POSIX::setsid(); exec @ARGV } sleep 1; kill "HUP", -$p; kill "KILL", -$p; waitpid $p, 0' bash -c '
+  . "$HERE/bin/rex-sandbox"; REX=true SELF=$T/fake-self; cmd_asleep api-fix <"$T/enter"' >/dev/null 2>&1 || true
+sleep 2
+case "$(calls)" in *done,) ;; *) fail "the note closes first" "$(calls)" ;; esac
+echo "ok (the note closes first: the wake goes on)"
 
 # Under the name of the program that was open: perl holds the terminal under that name while the note runs.
 printf '#!/bin/sh\nps -o args= -p "$PPID" >"%s/seen"\necho "$*" >>"%s/seen"\nexit 4\n' "$tmp" "$tmp" >"$tmp/self"
