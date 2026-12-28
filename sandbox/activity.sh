@@ -10,19 +10,27 @@
 #             connection to that address is a visitor, and the app's own calls, on localhost, are not
 #
 # A page left open can ask for news for ever. So traffic that is only more of the same (no more than twice the most
-# of the last three minutes) counts for STEADY_AFTER seconds after the last that was not.
+# of the time that a visit counts) counts for STEADY_AFTER seconds after the last that was not.
 QUIET_AFTER=${QUIET_AFTER:-1800}
 VISIT_AFTER=${VISIT_AFTER:-600}
 STEADY_AFTER=${STEADY_AFTER:-1800}
 
 quiet_command() {
-  local since kind what name now
+  local since kind what name now a waits
   now=$(cat "${BOOT_ID:-/proc/sys/kernel/random/boot_id}" 2>/dev/null)
   while IFS=$'\037' read -r _ since _ kind what _; do
     [ "$kind" = run ] && [ "$since" = "$now" ] || continue
     name=${what%% *}
     # Agents that remember.sh does not open again. In front and silent, they wait for you too.
     case "${name##*/}" in aider | amp | copilot | crush | droid | gemini | goose | kimi | vibe) continue ;; esac
+    # A shell in a shell waits for you, unless it runs something: a script, or -c.
+    case "${name##*/}" in
+      bash | -bash | sh | -sh | dash | zsh | -zsh | fish | -fish)
+        waits=1
+        for a in ${what#"$name"}; do case "$a" in -c | -[!-]*c) waits="" ;; -*) ;; *) waits="" ;; esac; done
+        [ -z "$waits" ] || continue
+        ;;
+    esac
     printf '%s' "${name##*/}"
     return 0
   done 2>/dev/null <"$C/open"
@@ -33,7 +41,7 @@ quiet_command() {
 declare -A SEEN
 TRAFFIC=0
 link_traffic() {
-  local at ports here state peer rest key n
+  local at ports here state peer rest key n old
   local -A next=()
   TRAFFIC=0
   at=$(ip -4 route get 1.1.1.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p')
@@ -44,14 +52,22 @@ link_traffic() {
   if [ -n "$ports" ]; then
     while read -r state _ _ here peer rest; do
       [ "$state" != LISTEN ] && [ "${here%:*}" = "$at" ] || continue
-      case "$ports" in *" ${here##*:} "*) ;; *) continue ;; esac
-      key="$here $peer"
       n=0
-      [[ $rest =~ bytes_received:([0-9]+) ]] && n=${BASH_REMATCH[1]}
-      if [ -z "${SEEN[$key]+x}" ]; then TRAFFIC=$((TRAFFIC + 1000 + n))
-      elif [ "$n" -gt "${SEEN[$key]}" ]; then TRAFFIC=$((TRAFFIC + n - SEEN[$key])); fi
+      if [[ $ports == *" ${here##*:} "* ]]; then
+        key="${here##*:} $peer"
+        [[ $rest =~ bytes_received:([0-9]+) ]] && n=${BASH_REMATCH[1]}
+      elif [ "${peer%:*}" = "$at" ] && [[ $ports == *" ${peer##*:} "* ]]; then
+        # Boat hands a visitor over from this machine too, so the other end is here as well. Whichever end closes
+        # first stays listed for a minute, the other one is gone at once: a short visit shows on one of them.
+        key="${peer##*:} $here"
+      else
+        continue
+      fi
+      old=${next[$key]-${SEEN[$key]-new}}
+      if [ "$old" = new ]; then TRAFFIC=$((TRAFFIC + 1000 + n))
+      elif [ "$n" -gt "$old" ]; then TRAFFIC=$((TRAFFIC + n - old))
       # A connection that is closing has no count any more. It is not a new one.
-      [ "$n" -ge "${SEEN[$key]:-0}" ] || n=${SEEN[$key]}
+      else n=$old; fi
       next[$key]=$n
     done <<<"$(ss -tnaiOH 2>/dev/null)"
   fi
@@ -59,7 +75,9 @@ link_traffic() {
   for key in "${!next[@]}"; do SEEN[$key]=${next[$key]}; done
 }
 
-RECENT=(0 0 0 0 0 0 0 0 0)
+# The rounds (20 seconds each) in which a visit counts. A page that asks less often than that holds nothing.
+RECENT=()
+for ((i = 0; i <= VISIT_AFTER / 20 + 3; i++)); do RECENT+=(0); done
 visit_at=0
 person_at=0
 HOLD=""

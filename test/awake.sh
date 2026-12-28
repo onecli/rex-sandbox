@@ -51,6 +51,26 @@ hold "an agent that waits, one we do not know, and a command of before the sleep
   front now claude abc; round 20; is ""
   front now run "/usr/local/bin/kimi"; round 20; is ""
   front before run "pnpm test"; round 20; is ""'
+hold "a shell in a shell waits, and one that runs something does not" '
+  for w in bash "bash -l" -zsh "/bin/sh -i" "bash --norc"; do front now run "$w"; round 20; is ""; done
+  front now run "bash test/all.sh"; round 20; is command:bash
+  front now run "sh -c make"; round 20; is command:sh
+  front now run "bash -lc make"; round 20; is command:bash'
+hold "a visit that is over before the next round, whichever end closed first" '
+  echo "TIME-WAIT 0 0 10.0.0.5:51000 10.0.0.5:4100" >"$T/conns"
+  round 20; is visit; [ "$TRAFFIC" = 1000 ] || { echo "traffic $TRAFFIC" >&2; exit 1; }
+  round 20; [ "$TRAFFIC" = 0 ] || { echo "counted twice: $TRAFFIC" >&2; exit 1; }'
+hold "both ends of one connection count once" '
+  conn 10.0.0.5:51000 10.0.0.5:4100 90000; conn 10.0.0.5:4100 10.0.0.5:51000 700
+  round 20; is visit; [ "$TRAFFIC" = 1700 ] || { echo "traffic $TRAFFIC" >&2; exit 1; }
+  round 20; [ "$TRAFFIC" = 0 ] || { echo "counted twice: $TRAFFIC" >&2; exit 1; }'
+hold "a page that asks for news every 4 or 9 minutes: half an hour at most" '
+  for gap in 240 540; do
+    b=700; conn 10.0.0.5:4100 10.0.0.5:51000 $b; round 20; is visit
+    for ((k = 0; k * gap < 2400; k++)); do b=$((b + 400)); conn 10.0.0.5:4100 10.0.0.5:51000 $b; round $gap; done
+    is ""
+    : >"$T/conns"; round 1200
+  done'
 hold "a visit, for ten minutes" '
   round 200
   conn 10.0.0.5:4100 10.0.0.5:51000 700
