@@ -7,7 +7,7 @@
 #   terminal  one was written or read in the round. One with an agent in front needs more than that. An agent that
 #             waits for you still draws its screen every few seconds and hears from the terminal about once a
 #             minute, and one at work draws all the time. So for an agent: written in half of the seconds or more,
-#             or read in two of them or more, which is you typing
+#             or read in three of them or more, which is you typing
 #
 # What no terminal shows. The watcher calls "hold <now> <last busy>" at every round. It sets HOLD to why the sandbox
 # should stay awake, or to nothing:
@@ -24,10 +24,10 @@
 QUIET_AFTER=${QUIET_AFTER:-1800}
 VISIT_AFTER=${VISIT_AFTER:-600}
 STEADY_AFTER=${STEADY_AFTER:-1800}
-# An agent's screen, as measured with jcode. While it waited for somebody it was written in 5 to 14 of 40 seconds and
-# read in 0 or 1 of them. While it worked it was written in 38 to 40.
+# An agent's screen, as measured with jcode. While it waited for somebody it was written in 0 to 14 of 40 seconds and
+# read in 0 or 1 of them, for a second at a time. While it worked it was written in 38 to 40.
 AGENT_DRAWS=${AGENT_DRAWS:-50} # percent of a round's seconds
-AGENT_TYPED=${AGENT_TYPED:-2}  # seconds of a round
+AGENT_TYPED=${AGENT_TYPED:-3}  # seconds of a round
 PTS=${PTS:-/dev/pts}
 JOBS=${JOBS:-/tmp/jcode-bg-tasks}
 PROC=${PROC:-/proc}

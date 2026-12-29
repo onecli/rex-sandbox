@@ -148,6 +148,8 @@ hold "an agent at work draws all the time" '
   screen 0 1 0 jcode /opt/jcode; look; busy
   screen 0 2 0 claude /usr/bin/claude; look; busy
   screen 0 4 0 claude /usr/bin/claude; look; still'
+hold "the terminal answers an agent now and then, and that is not you" '
+  screen 0 4 9 jcode /opt/jcode; look; still'
 hold "you, typing to an agent" '
   screen 0 4 0 codex /usr/bin/codex; look; still
   screen 0 4 5 codex /usr/bin/codex; look; busy'
