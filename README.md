@@ -184,16 +184,15 @@ onecli status                        # the session this sandbox holds
 
 A small watcher runs inside each sandbox. It looks every 20 seconds.
 
-- **Busy.** A terminal had input or output in the last 20 seconds, or the programs in your Rex session used
-  more than 5% of a CPU. The sandbox stays on.
+- **Busy.** A terminal had input or output in the last 20 seconds, an agent is at work, or the programs in your Rex
+  session used more than 5% of a CPU. The sandbox stays on.
 - **Idle for 15 minutes.** The sandbox stops. Your files, your Rex session and the vault session are kept.
   Typing, output and a busy CPU count as work, in any of its terminals. An agent that waits for you, or a shell that is
-  only open, does not. An agent's screen is never quite still: while it waits for you it is still redrawn every few
-  seconds. So a terminal with an agent in front counts only while it is drawn in half of the seconds or more, which
-  is an agent at work, or while you type. Three more things keep it awake (`sandbox/activity.sh`):
+  only open, does not. jcode is judged by its own records and not by its screen, which it redraws every few seconds
+  whether it works or waits. It is at work while a turn is not over (the model answers, or a tool runs), and while it
+  waits for a job of its own that wakes it at the end, such as a watch on a build. Both for up to 30 minutes after
+  the last sign of life. Two more things keep it awake (`sandbox/activity.sh`):
   - **A command that says nothing**, such as tests that wait for a server: up to 30 minutes after its last output.
-  - **A job an agent waits for** once its turn is over, such as a watch on a build that wakes it at the end (jcode):
-    up to 30 minutes after the job's last output.
   - **Somebody who uses a demo's link** (`boat host <port> --localhost`): 10 minutes after each visit. A page left open
     that only asks for news in the background counts for half an hour.
 - **Closed for 10 minutes.** You closed the Rex session (its last tab). The watcher ends the vault session,
