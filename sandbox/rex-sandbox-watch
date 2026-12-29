@@ -2,10 +2,9 @@
 # rex-sandbox-watch: runs inside a session's sandbox as a systemd service, with a clean environment (no vault proxy).
 # It decides when the sandbox is idle and stops it. It never needs your computer.
 #
-#   busy    a terminal had input or output in the round, or the Rex session used real CPU. A terminal with an agent
-#           in front needs more than the agent's still screen shows (sandbox/activity.sh)
-#   held    a silent command in a terminal, a job an agent waits for, or somebody uses a demo's link, for a while
-#           (sandbox/activity.sh)
+#   busy    a terminal had input or output in the round, an agent is at work, or the Rex session used real CPU.
+#           What jcode draws on its screen does not count: its own records say whether it works (sandbox/activity.sh)
+#   held    a silent command in a terminal, or somebody uses a demo's link, for a while (sandbox/activity.sh)
 #   idle    none of these for IDLE_AFTER seconds                   -> stop this sandbox
 #   closed  no Rex session with a tab for CLOSE_AFTER seconds      -> end the OneCLI session, then stop
 #           (a tab of a session on your computer's Rex server counts: Rex 1.1 runs it here as a block)
@@ -113,8 +112,8 @@ while round; do
     . "$C/activity.sh"
   fi
   why=""
-  if [ "$(type -t terminals_busy)" = function ]; then
-    terminals_busy "$EVERY" && why="terminal"
+  if [ "$(type -t at_work)" = function ]; then
+    at_work "$EVERY" "$now" && why=$BUSY_WHY
   else
     [ $((now - $(pty_last))) -lt $((EVERY * 2)) ] && why="terminal"
   fi

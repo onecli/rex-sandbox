@@ -1,13 +1,17 @@
 #!/bin/bash
 # What keeps a sandbox awake besides a busy CPU. The watcher reads this file (. activity.sh).
 #
-# What its terminals show. The watcher calls "look_at_terminals <seconds>" in place of its sleep, which looks at
-# each terminal once a second, and then "terminals_busy <seconds>":
+# What is at work. The watcher calls "look_at_terminals <seconds>" in place of its sleep, which looks at each
+# terminal once a second, and then "at_work <seconds> <now>". It sets BUSY_WHY to why, or to nothing:
 #
-#   terminal  one was written or read in the round. One with an agent in front needs more than that. An agent that
-#             waits for you still draws its screen every few seconds and hears from the terminal about once a
-#             minute, and one at work draws all the time. So for an agent: written in half of the seconds or more,
-#             or read in three of them or more, which is you typing
+#   terminal  one was written or read in the round. With jcode in front, what it draws says nothing: it draws its
+#             screen every few seconds while it waits for you too, and no more often while it works in a tab you
+#             do not look at. So there only you count, typing: read in AGENT_TYPED seconds of the round or more.
+#             (The terminal itself answers a waiting agent about once a minute, for a second at a time.)
+#   turn      a turn of a jcode conversation is not over, by jcode's own journal of it: the model is answering, or
+#             a tool runs. For QUIET_AFTER seconds after the last sign of life, a job's words included
+#   job       a turn is over and its agent waits for a job of its own that wakes it at its end, such as a watch on
+#             a build. For QUIET_AFTER seconds after the job's last word
 #
 # What no terminal shows. The watcher calls "hold <now> <last busy>" at every round. It sets HOLD to why the sandbox
 # should stay awake, or to nothing:
@@ -16,21 +20,19 @@
 #             QUIET_AFTER seconds after the last sign of life. An agent that waits for you is not one, nor is a
 #             shell. What is in front was noted by remember.sh a moment ago ($C/open)
 #   visit     somebody uses a demo through its link: for VISIT_AFTER seconds after the last visit
-#   job       an agent ended its turn and waits for a job of its own that wakes it when it ends, such as a watch
-#             on a build: for QUIET_AFTER seconds after the last sign of life, what the job says included
 #
 # A page left open can ask for news for ever. So traffic that is only more of the same (no more than twice the most
 # of the time that a visit counts) counts for STEADY_AFTER seconds after the last that was not.
 QUIET_AFTER=${QUIET_AFTER:-1800}
 VISIT_AFTER=${VISIT_AFTER:-600}
 STEADY_AFTER=${STEADY_AFTER:-1800}
-# An agent's screen, as measured with jcode. While it waited for somebody it was written in 0 to 14 of 40 seconds and
-# read in 0 or 1 of them, for a second at a time. While it worked it was written in 38 to 40.
-AGENT_DRAWS=${AGENT_DRAWS:-50} # percent of a round's seconds
-AGENT_TYPED=${AGENT_TYPED:-3}  # seconds of a round
+AGENT_TYPED=${AGENT_TYPED:-3}
 PTS=${PTS:-/dev/pts}
-JOBS=${JOBS:-/tmp/jcode-bg-tasks}
 PROC=${PROC:-/proc}
+# Where jcode keeps its records: who is in which terminal, a journal of each conversation, the conversations that are
+# open, and a note of each job it runs in the background.
+JCODE=${JCODE:-$HOME/.jcode}
+JOBS=${JOBS:-/tmp/jcode-bg-tasks}
 
 # When each terminal was last written and read, and in how many seconds of the round that changed.
 declare -gA SEEN_W=() SEEN_R=() WROTE=() READ=()
@@ -51,28 +53,86 @@ look_at_terminals() { # seconds
   done
 }
 
-# Whether an agent is in front in a terminal: those remember.sh opens again, by its own test, and those it does not,
-# by the name of the command.
-agent_in_front() { # pts/N
-  ps -t "$1" -o stat=,comm=,args= 2>/dev/null | awk '
-    $1 !~ /\+/ { next }
-    { n = split($3, part, "/") }
-    $2 ~ /^(claude|jcode|codex|opencode|pi)$/ { found = 1 }
-    part[n] ~ /^(cursor-agent|aider|amp|copilot|crush|droid|gemini|goose|kimi|vibe)$/ { found = 1 }
-    END { exit !found }'
+# Whether jcode is in front in a terminal and its journal is there to say whether it works. A jcode whose journal
+# cannot be found is judged like any other program: by what its terminal shows.
+jcode_in_front() { # pts/N
+  local pid id
+  pid=$(ps -t "$1" -o pid=,stat=,comm= 2>/dev/null | awk '$2 ~ /\+/ && $3 == "jcode" { print $1; exit }')
+  [ -n "$pid" ] || return 1
+  id=$(head -1 "$JCODE/client_sessions/$pid" 2>/dev/null)
+  [[ $id =~ ^[A-Za-z0-9_-]+$ ]] || return 1
+  [ -f "$JCODE/sessions/$id.journal.jsonl" ] || [ -f "$JCODE/sessions/$id.json" ]
 }
 
-terminals_busy() { # seconds
+# Whether the last turn of a conversation is over: the last message in its journal is the agent's and asks for no
+# tool. The journal is read again only when it has changed. One that cannot be read is not over.
+declare -gA TURN_AT=() TURN_OVER=()
+turn_over() { # journal
+  local at
+  at=$(stat -c '%Y %s' "$1" 2>/dev/null) || return 1
+  if [ "${TURN_AT[$1]:-}" != "$at" ]; then
+    TURN_AT[$1]=$at TURN_OVER[$1]=no
+    tail -n 5 "$1" 2>/dev/null | jq -es '[.[] | (.append_messages // [])[]]
+      | length > 0 and (last | .role == "assistant" and ((.content // []) | map(.type) | index("tool_use") | not))' \
+      >/dev/null 2>&1 && TURN_OVER[$1]=yes
+  fi
+  [ "${TURN_OVER[$1]}" = yes ]
+}
+
+# What jcode's own records say of its agents, with or without a terminal. A conversation counts while its jcode is
+# alive: the server's, by the list of open conversations, or the screen's own, by who is in which terminal. A job
+# counts while the jcode that runs it is alive. A job that wakes nobody keeps nothing awake by itself (a demo
+# started in the background is one), but what it says is a sign of life for the turn that waits for it.
+jcode_at_work() { # now
+  local f id pid wake j t life=0 said=0 turn="" waking=""
+  for f in "$JCODE"/active_pids/* "$JCODE"/client_sessions/*; do
+    case "$f" in
+      */active_pids/*) id=${f##*/} pid=$(head -1 "$f" 2>/dev/null) ;;
+      *) pid=${f##*/} id="" ;;
+    esac
+    [[ $pid =~ ^[0-9]+$ ]] && [ -d "$PROC/$pid" ] || continue
+    [ -n "$id" ] || id=$(head -1 "$f" 2>/dev/null)
+    [[ $id =~ ^[A-Za-z0-9_-]+$ ]] || continue
+    j=$JCODE/sessions/$id.journal.jsonl
+    [ -f "$j" ] || continue
+    ! turn_over "$j" || continue
+    turn=1
+    t=${TURN_AT[$j]%% *}
+    [ "${t:-0}" -le "$life" ] || life=$t
+  done
+  while IFS= read -r f; do
+    pid="" wake=""
+    read -r pid wake < <(jq -r 'select(.status == "running") | "\(.owner_pid // "-") \(.wake // false)"' "$f" 2>/dev/null)
+    [[ $pid =~ ^[0-9]+$ ]] && [ -d "$PROC/$pid" ] || continue
+    [ "$wake" != true ] || waking=1
+    for j in "$f" "${f%.status.json}.output"; do
+      t=$(stat -c %Y "$j" 2>/dev/null) || continue
+      [ "$t" -le "$said" ] || said=$t
+    done
+  done < <(grep -ls '"status": *"running"' "$JOBS"/*.status.json 2>/dev/null)
+  [ "$said" -le "$life" ] || life=$said
+  if [ -n "$turn" ] && [ $(($1 - life)) -lt "$QUIET_AFTER" ]; then
+    BUSY_WHY=turn
+  elif [ -n "$waking" ] && [ $(($1 - said)) -lt "$QUIET_AFTER" ]; then
+    BUSY_WHY=job
+  else
+    return 1
+  fi
+}
+
+BUSY_WHY=""
+# shellcheck disable=SC2034 # BUSY_WHY is the watcher's to read
+at_work() { # seconds now
   local p w r
+  BUSY_WHY=""
   for p in "${!SEEN_W[@]}"; do
     w=${WROTE[$p]:-0} r=${READ[$p]:-0}
     [ $((w + r)) -gt 0 ] || continue
-    if agent_in_front "pts/${p##*/}"; then
-      [ $((w * 100)) -ge $((AGENT_DRAWS * $1)) ] || [ "$r" -ge "$AGENT_TYPED" ] || continue
-    fi
+    if jcode_in_front "pts/${p##*/}"; then [ "$r" -ge "$AGENT_TYPED" ] || continue; fi
+    BUSY_WHY=terminal
     return 0
   done
-  return 1
+  jcode_at_work "$2"
 }
 
 quiet_command() {
@@ -95,22 +155,6 @@ quiet_command() {
     return 0
   done 2>/dev/null <"$C/open"
   return 1
-}
-
-# jcode notes each job it runs in the background in a file of its own, with whether its end wakes the agent, and
-# what the job says in a file beside it. A job whose jcode is gone is nobody's.
-agent_job() { # now last-busy
-  local note f owner t last=$2 any=""
-  while IFS= read -r note; do
-    owner=$(jq -r 'select(.status == "running" and .wake == true) | .owner_pid // empty' "$note" 2>/dev/null)
-    [ -n "$owner" ] && [ -d "$PROC/$owner" ] || continue
-    any=1
-    for f in "$note" "${note%.status.json}.output"; do
-      t=$(stat -c %Y "$f" 2>/dev/null) || continue
-      [ "$t" -le "$last" ] || last=$t
-    done
-  done < <(grep -ls '"status": *"running"' "$JOBS"/*.status.json 2>/dev/null)
-  [ -n "$any" ] && [ $(($1 - last)) -lt "$QUIET_AFTER" ]
 }
 
 # What came in over the links of demos since the last round, in TRAFFIC. How a link reaches the app is the provider's
@@ -136,11 +180,7 @@ hold() { # now last-busy
   RECENT=("${RECENT[@]:1}" "$TRAFFIC")
   if [ $(($1 - visit_at)) -lt "$VISIT_AFTER" ] && [ $(($1 - person_at)) -lt "$STEADY_AFTER" ]; then
     HOLD="visit"
-  elif [ $(($1 - $2)) -lt "$QUIET_AFTER" ] && HOLD=$(quiet_command); then
-    HOLD="command:$HOLD"
-  elif agent_job "$1" "$2"; then
-    HOLD="job"
-  else
-    HOLD=""
+  elif [ $(($1 - $2)) -lt "$QUIET_AFTER" ]; then
+    HOLD=$(quiet_command) && HOLD="command:$HOLD"
   fi
 }
