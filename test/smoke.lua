@@ -44,15 +44,16 @@ local M = dofile(a.plugin)
 M.setup{ cli = a.cli or "rex-sandbox", vault = a.vault, idle_minutes = a.idle }
 rex.action = real_action
 
-for _, n in ipairs({ "sandbox_new", "sandbox_sessions" }) do
+for _, n in ipairs({ "sandbox_new", "sandbox_sessions", "sandbox_paste" }) do
   assert(actions[n], "missing action " .. n)
 end
 local count = 0
 for _ in pairs(actions) do count = count + 1 end
-assert(count == 2, "expected 2 actions, got " .. count)
+assert(count == 3, "expected 3 actions, got " .. count)
 if not a.action then
-  print("ok: 2 actions defined")
+  print("ok: 3 actions defined")
   return
 end
-local ok, res = pcall(actions["sandbox_" .. a.action].run, {}, { name = a.name })
+-- action=paste block=<a terminal's ID> client=<the app's ID> is Cmd+V in that terminal.
+local ok, res = pcall(actions["sandbox_" .. a.action].run, { session_id = rex.session_id, block_id = a.block, client_id = a.client }, { name = a.name })
 print(rex.json.encode({ ok = ok, answer = res, asked = asked, told_the_app = queued }))

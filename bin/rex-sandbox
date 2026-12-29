@@ -14,6 +14,7 @@
 #   rex-sandbox connect <name>   (used by ssh) carry one connection to the sandbox. Never wakes it
 #   rex-sandbox tabs [--start]   (started by the plugin) keep every terminal of a sandbox's session in it
 #   rex-sandbox asleep <name>    (opened by "tabs") the note in a sleeping sandbox's tab. Enter wakes it
+#   rex-sandbox paste <name>     (run by the plugin at Cmd+V) send the clipboard's picture or files to the sandbox
 #   rex-sandbox state <name>     awake, asleep, starting or gone, as the provider says
 #
 # Add --json to new, list, wake and projects for one JSON answer on standard output.
@@ -1370,6 +1371,89 @@ EOF
   exec nc "$host" "$port"
 }
 
+# -------------------------------------------------------------------------------------------------- paste
+
+# Rex sends a pasted picture to the computer its server runs on, and refuses when the terminal is on another one,
+# as a sandbox's is. So at Cmd+V the plugin asks here first. The answer is one of three:
+#   {}                 no picture and no files on the clipboard, or not this computer's to give: Rex pastes
+#   {"paste": "..."}   they are in the sandbox now, and this is what to paste: their paths there
+#   {"failed": "..."}  they could not be sent, and why
+PASTE_MAX_MB=50
+
+# What is on this Mac's clipboard, when it is files or a picture. Files are printed, a path per line. A picture is
+# written to <file> as PNG, and that path is printed. Text wins over a picture, as in Rex: a spreadsheet's cells are
+# both. (REX_SANDBOX_PASTEBOARD names another clipboard than the one you use, to try this without touching yours.)
+clipboard_files() { # file
+  [ -x /usr/bin/osascript ] || return 0
+  /usr/bin/osascript -l JavaScript - "$1" "${REX_SANDBOX_PASTEBOARD:-}" 2>/dev/null <<'JS'
+ObjC.import('AppKit')
+function run(argv) {
+  const board = argv[1] ? $.NSPasteboard.pasteboardWithName(argv[1]) : $.NSPasteboard.generalPasteboard
+  const types = ObjC.deepUnwrap(board.types) || []
+  if (types.includes('public.file-url')) {
+    const paths = []
+    for (let i = 0; i < board.pasteboardItems.count; i++) {
+      const url = board.pasteboardItems.objectAtIndex(i).stringForType('public.file-url')
+      if (!url.isNil()) paths.push(ObjC.unwrap($.NSURL.URLWithString(url).filePathURL.path))
+    }
+    return paths.join('\n')
+  }
+  if (types.includes('public.utf8-plain-text')) return ''
+  let png = board.dataForType('public.png')
+  if (png.isNil()) {
+    const tiff = board.dataForType('public.tiff')
+    if (tiff.isNil()) return ''
+    png = $.NSBitmapImageRep.imageRepWithData(tiff).representationUsingTypeProperties(4, $({}))
+  }
+  return png.writeToFileAtomically(argv[0], true) ? argv[0] : ''
+}
+JS
+}
+
+# Whether a Rex client is the app on this computer. A phone or another Mac has a clipboard of its own, and this
+# one's must not be pasted for it.
+client_is_here() { # client id
+  local pid
+  pid=$("$REX" api call client.list 2>/dev/null | jq -r --arg c "$1" '.clients[]? | select(.client_id == $c) | .principal | select(.kind == "peer") | .pid // empty')
+  [ -n "$pid" ] || return 1
+  case "$(ps -o comm= -p "$pid" 2>/dev/null)" in */Rex*.app/Contents/MacOS/*) return 0 ;; esac
+  return 1
+}
+
+cmd_paste() { # name client
+  local name=${1:-} files f n=0 plain out at
+  have_session "$name"
+  PASTE_DIR=$(mktemp -d "${TMPDIR:-/tmp}/rex-sandbox.XXXXXX")
+  trap 'rm -rf "$PASTE_DIR"' EXIT
+  mkdir "$PASTE_DIR/send"
+  files=$(clipboard_files "$PASTE_DIR/picture.png")
+  [ -n "$files" ] && client_is_here "${2:-}" || { echo '{}'; return 0; }
+  # Under plain names, so that a path needs no quotes wherever it is pasted. A number keeps two of them apart.
+  while IFS= read -r f; do
+    [ -f "$f" ] || { jq -cn --arg f "${f##*/}" '{failed: "\($f) is not a file. A folder is copied with: rex cp -r"}'; return 0; }
+    plain=$(printf '%s' "${f##*/}" | LC_ALL=C tr -cs 'A-Za-z0-9._-' '-')
+    case "$plain" in -* | .*) plain=file$plain ;; esac
+    [ ! -e "$PASTE_DIR/send/$plain" ] || { n=$((n + 1)); plain=$n-$plain; }
+    ln -s "$f" "$PASTE_DIR/send/$plain"
+  done <<EOF
+$files
+EOF
+  if [ "$(du -skL "$PASTE_DIR/send" | cut -f1)" -gt $((PASTE_MAX_MB * 1024)) ]; then
+    jq -cn --arg m "$PASTE_MAX_MB" '{failed: "that is more than \($m) MB. Copy it with: rex cp"}'
+    return 0
+  fi
+  # A folder per paste. What is older than a week goes, so they do not pile up in the sandbox.
+  # shellcheck disable=SC2016 # it is the sandbox that expands it
+  out=$(cd "$PASTE_DIR/send" && COPYFILE_DISABLE=1 tar --format ustar -chf - -- * | ssh -o BatchMode=yes -o ConnectTimeout=10 "$name.rex-sandbox" \
+    'umask 077; p=$HOME/.cache/rex-sandbox/pasted; mkdir -p "$p" && d=$(mktemp -d "$p/XXXXXX") && tar -xf - -C "$d" && echo "at $d"; find "$p" -mindepth 1 -maxdepth 1 -mtime +7 -exec rm -r {} +' 2>"$PASTE_DIR/why")
+  at=$(printf '%s\n' "$out" | sed -n 's/^at //p' | tail -1)
+  if [ -z "$at" ]; then
+    jq -cn --arg n "$name" --arg w "$(tail -1 "$PASTE_DIR/why" | sed 's/^rex-sandbox: //')" '{failed: "it could not be sent to \($n). \($w)"}'
+    return 0
+  fi
+  (cd "$PASTE_DIR/send" && printf '%s\n' *) | jq -Rsc --arg at "$at" '{paste: (split("\n") | map(select(. != "") | "\($at)/\(.)") | join(" "))}'
+}
+
 # ------------------------------------------------------------------------------------------------- doctor
 
 cmd_doctor() {
@@ -1443,8 +1527,9 @@ case "$cmd" in
   tabs) cmd_tabs "$@" ;;
   projects) cmd_projects "$@" ;;
   asleep) cmd_asleep "$@" ;;
+  paste) cmd_paste "$@" ;;
   refresh) cmd_refresh "$@" ;;
   doctor) cmd_doctor "$@" ;;
-  help | -h | --help) sed -n '2,20p' "$SELF" | sed 's/^# \{0,1\}//' ;;
+  help | -h | --help) sed -n '2,21p' "$SELF" | sed 's/^# \{0,1\}//' ;;
   *) die "unknown command $cmd. Try: rex-sandbox help" ;;
 esac

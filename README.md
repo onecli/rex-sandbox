@@ -121,6 +121,11 @@ blank to tell the agent yourself. From a shell it is `--repo`, `--agent` (`jcode
 - **What you copy in an agent** goes to your computer. The sandbox has a desktop with a clipboard of its own, and a
   program that takes it for yours would leave the copy there. So a Rex terminal in a sandbox sets `SSH_TTY`, as a
   terminal over ssh has it. In jcode, drag over the text: it is copied when you let go.
+- **A picture you paste** with Cmd+V goes to the sandbox, and the agent has it as a picture, about a second and a half
+  later. So does a file copied in Finder, up to 50 MB in all. Rex by itself says "Couldn't upload" there: it sends
+  files only to the computer its server runs on. The plugin takes Cmd+V for this, on a Mac, and leaves everything
+  else to Rex's own paste: text, terminals on your computer, and Cmd+V on another device. What you paste is kept a
+  week in the sandbox, in `~/.cache/rex-sandbox/pasted`. `keys = { paste = false }` in `setup{}` leaves the key alone.
 - **A repository that is already in your image** (`~/name`) is fetched and not cloned again. When another repository
   has that folder, yours goes to `~/owner-name`.
 - The task goes to the sandbox through Boat and may be 8000 characters. Do not put a key in it.
