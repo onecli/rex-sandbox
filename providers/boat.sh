@@ -19,7 +19,8 @@
 #                                                     Asked of a sandbox that is awake it changes nothing
 #   provider_stop <id> / provider_delete <id>         these three print the provider's reason when they fail
 #   provider_states                                   print "<id> <awake|asleep|busy>" for every sandbox
-#   provider_named                                    print "<id> <name>" for every sandbox rex-sandbox made
+#   provider_named                                    print "<id> <name>" for every sandbox of yours that
+#                                                     rex-sandbox made, not for those of your teammates
 #   provider_delete_hint <id>                         print the provider's own command that deletes a sandbox
 #
 #   PROVIDER_ICON                                     optional: a mark put before a session's name in the Rex app
@@ -168,9 +169,11 @@ provider_states() {
   done
 }
 
+# In an organization Boat lists your teammates' sandboxes too, with "view" or "use" as your access to them.
 provider_named() {
   boat list --all --json 2>/dev/null |
-    jq -r '(.sandboxes // .)[]? | select((.name // "") | startswith("rex-sandbox-")) | "\(.id) \(.name)"'
+    jq -r '(.sandboxes // .)[]? | select((.access // "owner") == "owner") |
+      select((.name // "") | startswith("rex-sandbox-")) | "\(.id) \(.name)"'
 }
 
 provider_delete_hint() { echo "boat delete $1 --yes"; }
