@@ -96,6 +96,7 @@ for a in claude jcode; do
 #!/bin/sh
 { basename "$0"; pwd; git branch --show-current; for x; do printf '<%s>\n' "$x"; done; } >"$HOME/agent"
 echo "${JCODE_MERMAID_PICKER_PROBE:-}" >"$HOME/images"
+echo "${SSH_TTY:-} ${JCODE_PERF_TIER:-}" >"$HOME/remote"
 [ "$(basename "$0")" = claude ] || { i=0; while [ ! -e "$HOME/typed" ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i + 1)); done; }
 EOF
 done
@@ -115,6 +116,7 @@ case "$1 $2" in
 esac
 EOF
 # project.sh ends in a login shell. Here that is a note that it came to it, and where.
+printf '#!/bin/sh\necho /dev/pts/7\n' >"$tmp/bin/tty"
 cat >"$tmp/bin/bash" <<'EOF'
 #!/bin/sh
 pwd >"$HOME/shell"
@@ -160,6 +162,7 @@ is "jcode is asked in the project" "$(sed -n 2,3p "$home/agent")" "$home/web
 fix"
 is "jcode is given the task, as a paste" "$(cat "$home/typed")" "$(printf '\033[200~%s\033[201~' "$task")"
 is "jcode is told to ask the terminal for images" "$(cat "$home/images")" 1
+is "and that its terminal is on another computer, for what you copy" "$(cat "$home/remote")" "/dev/pts/7 reduced"
 
 inside missing "$(json acme/gone claude 'do it' true)"
 [ ! -e "$home/agent" ] || fail "a failed clone" "the agent was started"

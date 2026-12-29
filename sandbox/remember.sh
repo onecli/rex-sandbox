@@ -5,7 +5,8 @@
 #   remember.sh save   note what each terminal has open. The watcher runs it at every round (20 seconds)
 #   remember.sh back   run by a new login shell (see hook): go to the folder its terminal was in, and open the
 #                      agent's conversation again. Any other program that ran is named, not started
-#   remember.sh hook   put that line into the login shell's profile, once, and one that has jcode show images
+#   remember.sh hook   put that line into the login shell's profile, once, one that has jcode show images, and one
+#                      that has what you copy reach your computer
 #   remember.sh keep <command...>   start this command again, from the folder you are in, each time the sandbox comes
 #                      back on another machine: a demo, a development server. It does not start it now
 #   remember.sh drop [command...]   take it off that list, or everything of this folder
@@ -187,8 +188,11 @@ EOF
   # The folder for the login shell that ran this.
   [ -z "${1:-}" ] || pwd >"$1"
   read -ra args <<<"$opts"
-  # Images in jcode (see hook). The profile of an older sandbox can have that line after the one that runs this.
+  # Images in jcode, and copies that reach your computer (see hook). The profile of an older sandbox can have those
+  # lines after the one that runs this.
   export JCODE_MERMAID_PICKER_PROBE="${JCODE_MERMAID_PICKER_PROBE:-1}"
+  export JCODE_PERF_TIER="${JCODE_PERF_TIER:-reduced}"
+  if [ -z "${SSH_TTY:-}" ] && t=$(tty); then export SSH_TTY=$t; fi
   case "$kind" in
     claude)
       if [[ $what =~ ^[A-Za-z0-9-]+$ ]] && ls "$HOME"/.claude/projects/*/"$what.jsonl" >/dev/null 2>&1; then again "Claude Code" claude --resume "$what"; else again "Claude Code" claude --continue; fi
@@ -229,6 +233,12 @@ hook() {
   # shellcheck disable=SC2016 # it is the profile that expands it
   grep -q 'JCODE_MERMAID_PICKER_PROBE' "$f" 2>/dev/null ||
     printf '\n%s\n' '[ "${TERM_PROGRAM:-}" != rex ] || export JCODE_MERMAID_PICKER_PROBE="${JCODE_MERMAID_PICKER_PROBE:-1}"' >>"$f"
+  # The terminal is on your computer, and the sandbox has a desktop with a clipboard of its own, where a copy would
+  # stay. SSH_TTY is how a program knows, and then sends what you copy to the terminal. jcode also draws less often
+  # then (12 times a second), which JCODE_PERF_TIER sets back to 30.
+  # shellcheck disable=SC2016 # it is the profile that expands it
+  grep -q 'export SSH_TTY' "$f" 2>/dev/null ||
+    printf '\n%s\n' '[ "${TERM_PROGRAM:-}" != rex ] || { export JCODE_PERF_TIER="${JCODE_PERF_TIER:-reduced}"; [ -n "${SSH_TTY:-}" ] || { SSH_TTY=$(tty) && export SSH_TTY || unset SSH_TTY; }; }' >>"$f"
   grep -q 'rex-sandbox/remember.sh' "$f" 2>/dev/null && return 0
   # shellcheck disable=SC2016 # it is the profile that expands it
   printf '\n%s\n' 'case $- in *i*) [ ! -s ~/.config/rex-sandbox/open ] || { rs=$(mktemp); bash ~/.config/rex-sandbox/remember.sh back "$rs"; [ ! -s "$rs" ] || cd "$(cat "$rs")"; rm -f "$rs"; unset rs; } ;; esac' >>"$f"

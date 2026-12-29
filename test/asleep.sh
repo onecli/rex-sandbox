@@ -363,9 +363,10 @@ echo "ok (the steps of a wake show while it is under way, with how long each too
 
 mkdir -p "$tmp/bin"
 for a in claude jcode codex opencode pi cursor-agent; do
-  printf '#!/bin/sh\necho "$(basename "$0") $* in $(basename "$PWD")" >>"$HOME/ran"\necho "${JCODE_MERMAID_PICKER_PROBE:-}" >"$HOME/images"\n' >"$tmp/bin/$a"
+  printf '#!/bin/sh\necho "$(basename "$0") $* in $(basename "$PWD")" >>"$HOME/ran"\necho "${JCODE_MERMAID_PICKER_PROBE:-}" >"$HOME/images"\necho "${SSH_TTY:-} ${JCODE_PERF_TIER:-}" >"$HOME/remote"\n' >"$tmp/bin/$a"
 done
 printf '#!/bin/sh\necho "${STOPPING:-running}"\n' >"$tmp/bin/systemctl"
+printf '#!/bin/sh\necho /dev/pts/7\n' >"$tmp/bin/tty"
 chmod +x "$tmp/bin/"*
 home=$tmp/home
 note=$home/.config/rex-sandbox/open
@@ -395,6 +396,17 @@ remember hook
 [ "$(images rex)" = images=1 ] && [ "$(grep -c 'remember.sh back' "$home/.profile")" = 1 ] || fail "images, an older sandbox" "$(cat "$home/.profile")"
 echo "ok (an older sandbox gets that at its next wake)"
 
+# remote <TERM_PROGRAM> [an SSH_TTY that is there]: whether a program there knows its terminal is on your computer
+remote() {
+  echo 'echo "remote=${SSH_TTY:-} ${JCODE_PERF_TIER:-}"' |
+    env -i HOME="$home" PATH="$PATH" TERM=dumb TERM_PROGRAM="$1" ${2:+SSH_TTY="$2"} bash -li 2>/dev/null | grep '^remote='
+}
+remember hook
+[ "$(grep -c 'export SSH_TTY' "$home/.profile")" = 1 ] || fail "copying" "$(cat "$home/.profile")"
+[ "$(remote rex)" = "remote=/dev/pts/7 reduced" ] && [ "$(remote rex /dev/pts/1)" = "remote=/dev/pts/1 reduced" ] && [ "$(remote other)" = "remote= " ] ||
+  fail "copying" "rex: $(remote rex), over ssh: $(remote rex /dev/pts/1), another terminal: $(remote other)"
+echo "ok (a program in a Rex terminal knows it is on your computer, so what you copy gets there)"
+
 # open <terminal> <start> <folder> <kind> <what> <options>: a line of the note
 open() { printf '%s\037%s\037%s\037%s\037%s\037%s\n' "$@"; }
 # login <terminal>: a login shell, as Rex starts one, that says where it is and ends. What it ran lands in $home/ran.
@@ -423,6 +435,8 @@ login block:2
 echo "ok (jcode: the same conversation)"
 [ "$(cat "$home/images")" = 1 ] || fail "jcode, images" "opened again without them"
 echo "ok (jcode: with images)"
+[ "$(cat "$home/remote")" = "/dev/pts/7 reduced" ] || fail "jcode, copying" "opened again as if its terminal were in the sandbox"
+echo "ok (jcode: what you copy reaches your computer)"
 {
   open block:11 before "$home/web" codex 0198aaaa-bbbb-cccc-dddd-eeeeffff0000 "--sandbox workspace-write"
   open block:12 before "$home/web" codex "" ""
