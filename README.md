@@ -117,7 +117,7 @@ blank to tell the agent yourself. From a shell it is `--repo`, `--agent` (`jcode
   typed, and jcode waits for you.
 - **Images in jcode** are shown as images. jcode does not know yet that Rex can do that
   ([its issue](https://github.com/1jehuang/jcode/issues/3259)), so a sandbox sets `JCODE_MERMAID_PICKER_PROBE=1`,
-  with which it asks. Set it to `0` in `~/.profile` there to have the coarse blocks.
+  with which it asks. Put `export JCODE_MERMAID_PICKER_PROBE=0` in `~/.profile` there to have the coarse blocks.
 - **A repository that is already in your image** (`~/name`) is fetched and not cloned again. When another repository
   has that folder, yours goes to `~/owner-name`.
 - The task goes to the sandbox through Boat and may be 8000 characters. Do not put a key in it.

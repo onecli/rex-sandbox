@@ -225,7 +225,7 @@ hook() {
     rm -f "$f.new"
   fi
   # Rex shows images, but jcode does not know that and draws blocks. With this it asks the terminal. Your own
-  # value stays. (jcode issue 3259. The first tab of a project starts jcode itself: project.sh.)
+  # value stays. (The first tab of a project starts jcode itself: project.sh.)
   # shellcheck disable=SC2016 # it is the profile that expands it
   grep -q 'JCODE_MERMAID_PICKER_PROBE' "$f" 2>/dev/null ||
     printf '\n%s\n' '[ "${TERM_PROGRAM:-}" != rex ] || export JCODE_MERMAID_PICKER_PROBE="${JCODE_MERMAID_PICKER_PROBE:-1}"' >>"$f"
