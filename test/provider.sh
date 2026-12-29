@@ -1,7 +1,7 @@
 #!/bin/sh
 # Another provider than Boat: a pretend one, Cove, in a copy of the program that has no Boat file. Checks that the
-# screens call it by its name, that the sandbox gets Cove's own calls, that the watcher stops the sandbox with them,
-# and that nothing outside providers/ names Boat. Makes no sandbox and reaches nothing outside.
+# screens call it by its name, that a new sandbox and one of an older version get Cove's own calls, that the watcher
+# stops the sandbox with them, and that nothing outside providers/ names Boat. Makes no sandbox and reaches nothing outside.
 set -eu
 here=$(cd "$(dirname "$0")/.." && pwd)
 tmp=$(mktemp -d)
@@ -30,6 +30,9 @@ self_id() { echo cove_1; }
 self_stop() { echo "stop $1" >>"$HOME/calls"; }
 self_extend() { echo "extend $1 $2" >>"$HOME/calls"; }
 EOF
+cat >"$t/providers/cove/visits.sh" <<'EOF'
+link_traffic() { TRAFFIC=0; echo visits >>"$HOME/calls"; }
+EOF
 
 in_program() { # <commands run with the program's functions>
   T=$tmp TREE=$t REX_SANDBOX_HOME=$tmp/state REX_SANDBOX_PROVIDER=cove bash -c '. "$TREE/bin/rex-sandbox" || exit 1
@@ -54,15 +57,43 @@ c=$tmp/home/.config/rex-sandbox
 grep -q cove_1 "$c/provider.sh" || fail pack "Cove's calls are not in it"
 echo "ok (the first command brings its calls)"
 
-# The watcher as it was sent, with nothing going on. Only its two minutes after a stop are cut short.
+# watch <home> <watcher>: runs it with nothing going on, until it stops the sandbox. Only its two minutes after a stop
+# are cut short.
 printf '#!/bin/sh\n[ "$1" != 120 ] || set -- 1\nexec /bin/sleep "$@"\n' >"$tmp/bin/sleep"
 printf '#!/bin/sh\necho "{}"\n' >"$tmp/bin/rex"
 chmod +x "$tmp/bin/"*
-env -i HOME="$tmp/home" PATH="$tmp/bin:$PATH" CGROUPS="$tmp/none" EVERY=1 IDLE_AFTER=2 CLOSE_AFTER=9999 TTL=60 \
-  bash "$c/rex-sandbox-watch" >"$tmp/watch.out" 2>&1 &
-p=$!
-for _ in $(seq 30); do [ ! -s "$tmp/home/calls" ] || break; sleep 1; done
-kill "$p" 2>/dev/null || true
-wait "$p" 2>/dev/null || true
-grep -qx 'stop cove_1' "$tmp/home/calls" || fail watcher "$(cat "$tmp/watch.out" "$tmp/home/.local/state/rex-sandbox/watch.log")"
+watch() {
+  env -i HOME="$1" PATH="$tmp/bin:$PATH" CGROUPS="$tmp/none" EVERY=1 IDLE_AFTER=2 CLOSE_AFTER=9999 TTL=60 \
+    bash "$2" >"$tmp/watch.out" 2>&1 &
+  p=$!
+  for _ in $(seq 30); do ! grep -q '^stop' "$1/calls" 2>/dev/null || break; sleep 1; done
+  kill "$p" 2>/dev/null || true
+  wait "$p" 2>/dev/null || true
+  grep -qx 'stop cove_1' "$1/calls" || fail watcher "$(cat "$tmp/watch.out" "$1/.local/state/rex-sandbox/watch.log")"
+}
+watch "$tmp/home" "$c/rex-sandbox-watch"
 echo "ok (an idle sandbox stops itself with its calls)"
+
+# A sandbox of an older version: its setup is over, and it has neither of the provider's two files. The update runs in
+# a pretend home, with a sudo that keeps the watcher it is given and notes what is there when the watcher starts again.
+old=$tmp/older
+mkdir -p "$old/.config/rex-sandbox" "$tmp/inside"
+touch "$old/.config/rex-sandbox/setup-ok"
+echo '{"name":"demo","id":"cove_1"}' >"$tmp/state/sessions/demo.json"
+cat >"$tmp/inside/sudo" <<'EOF'
+#!/bin/sh
+case "$*" in
+  "-n install -m 755 "*) cp "$5" "$HOME/watcher" ;;
+  "-n systemctl restart rex-sandbox-watch") (cd "$HOME/.config/rex-sandbox" && ls provider.sh visits.sh activity.sh) >"$HOME/at-restart" 2>&1 ;;
+  *) echo "sudo $*" >&2; exit 1 ;;
+esac
+EOF
+printf '#!/bin/sh\necho running\n' >"$tmp/inside/systemctl"
+chmod +x "$tmp/inside/"*
+in_program 'provider_run() { printf "%s" "$4" | env HOME="$T/older" PATH="$T/inside:$PATH" bash -c "$3"; }
+  cmd_refresh demo' >"$tmp/refresh.out" 2>&1 || fail update "$(cat "$tmp/refresh.out")"
+[ "$(sort "$old/at-restart" 2>/dev/null | tr '\n' ' ')" = "activity.sh provider.sh visits.sh " ] ||
+  fail update "when the watcher starts again there is: $(cat "$old/at-restart" "$tmp/refresh.out" 2>&1)"
+watch "$old" "$old/watcher"
+grep -qx visits "$old/calls" || fail update "the watcher does not ask for visits"
+echo "ok (a sandbox of an older version gets both files before its watcher starts again, and the watcher uses them)"
