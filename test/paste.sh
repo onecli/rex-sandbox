@@ -77,6 +77,10 @@ ObjC.import('AppKit')
 function run(argv) {
   const board = $.NSPasteboard.pasteboardWithName(argv[0])
   board.clearContents
+  if (argv[1] === 'files') {
+    board.writeObjects($(argv.slice(2).map((path) => $.NSURL.fileURLWithPath(path))))
+    return 'filled'
+  }
   const square = $.NSImage.alloc.initWithSize($.NSMakeSize(4, 4))
   square.lockFocus
   $.NSColor.redColor.set
@@ -95,6 +99,14 @@ if [ -x /usr/bin/osascript ] && [ "$(board picture)" = filled ]; then
   is "text is left to Rex" "$(clip)" ''
   board both >/dev/null
   is "text wins over a picture" "$(clip)" ''
+  board files "$tmp/files/shot.png" "$tmp/files/My shot (1).png" >/dev/null
+  is "files are given by their paths" "$(clip | sed 's|.*/||' | tr '\n' ',')" "shot.png,My shot (1).png,"
+  # Its second line is the path of a file that was not picked.
+  odd="$tmp/files/odd
+$tmp/files"
+  mkdir -p "$odd" && echo odd >"$odd/shot.png"
+  board files "$odd/shot.png" >/dev/null
+  is "a name with a line break sends nothing, least of all another file" "$(clip)" ''
 else
   echo "skipped: the clipboard itself (needs a Mac with a screen)"
 fi

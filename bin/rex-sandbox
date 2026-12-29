@@ -1400,7 +1400,9 @@ function run(argv) {
       const url = board.pasteboardItems.objectAtIndex(i).stringForType('public.file-url')
       if (!url.isNil()) paths.push(ObjC.unwrap($.NSURL.URLWithString(url).filePathURL.path))
     }
-    return paths.join('\n')
+    // A name can have a line break in it, and its two halves can be the paths of other files, which were not picked.
+    // Then none is sent.
+    return paths.some((path) => /[\r\n]/.test(path)) ? '' : paths.join('\n')
   }
   if (types.includes('public.utf8-plain-text')) return ''
   let png = board.dataForType('public.png')
