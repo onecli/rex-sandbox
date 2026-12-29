@@ -38,6 +38,26 @@ $tmp/files/other/shot.png")
 is "several files, each under a name that needs no quotes" "$(cat $(there "$r") | sort | tr '\n' ' ')" "one picture two "
 
 is "nothing of the kind on the clipboard: Rex pastes" "$(paste '')" '{}'
+
+mkdir "$tmp/files/third"
+echo three >"$tmp/files/1-shot.png"
+echo four >"$tmp/files/third/shot.png"
+r=$(paste "$tmp/files/shot.png
+$tmp/files/1-shot.png
+$tmp/files/other/shot.png
+$tmp/files/third/shot.png")
+# shellcheck disable=SC2046 # four paths, and none of them has a space
+is "none is lost when a number is taken too" "$(cat $(there "$r") | sort | tr '\n' ' ')" "four picture three two "
+
+long=$(printf '%0200d' 7).png
+echo long >"$tmp/files/$long"
+r=$(paste "$tmp/files/$long")
+case "$(there "$r")" in *7.png) ;; *) fail "a long name" "$r" ;; esac
+is "a file with a very long name arrives, under its end" "$(cat "$(there "$r")")" long
+
+# 60 MB of nothing, which take no room on the disk here and would be sent in full.
+dd if=/dev/zero of="$tmp/files/hollow.png" bs=1 count=0 seek=62914560 2>/dev/null
+is "the limit counts what would be sent" "$(paste "$tmp/files/hollow.png" | jq -r .failed)" "that is more than 50 MB. Copy it with: rex cp"
 is "another device's Cmd+V does not get this computer's clipboard" "$(CLIENT=phone paste "$tmp/files/shot.png")" '{}'
 is "a folder is refused, with what to do" "$(paste "$tmp/files/other" | jq -r .failed)" "other is not a file. A folder is copied with: rex cp -r"
 is "a sandbox that is not reached is said" "$(DOWN=1 paste "$tmp/files/shot.png" | jq -r .failed)" "it could not be sent to api-fix. api-fix is asleep"

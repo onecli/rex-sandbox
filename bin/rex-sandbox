@@ -1421,31 +1421,34 @@ client_is_here() { # client id
 }
 
 cmd_paste() { # name client
-  local name=${1:-} files f n=0 plain out at
+  local name=${1:-} files f n bytes=0 plain base out at
   have_session "$name"
   PASTE_DIR=$(mktemp -d "${TMPDIR:-/tmp}/rex-sandbox.XXXXXX")
   trap 'rm -rf "$PASTE_DIR"' EXIT
   mkdir "$PASTE_DIR/send"
   files=$(clipboard_files "$PASTE_DIR/picture.png")
   [ -n "$files" ] && client_is_here "${2:-}" || { echo '{}'; return 0; }
-  # Under plain names, so that a path needs no quotes wherever it is pasted. A number keeps two of them apart.
+  # Under plain names, so that a path needs no quotes wherever it is pasted. Of a long one the end is kept, with what
+  # kind of file it is: tar's plain format takes 100 characters. A number keeps two of the same name apart.
   while IFS= read -r f; do
     [ -f "$f" ] || { jq -cn --arg f "${f##*/}" '{failed: "\($f) is not a file. A folder is copied with: rex cp -r"}'; return 0; }
-    plain=$(printf '%s' "${f##*/}" | LC_ALL=C tr -cs 'A-Za-z0-9._-' '-')
+    plain=$(printf '%s' "${f##*/}" | LC_ALL=C tr -cs 'A-Za-z0-9._-' '-' | tail -c 80)
     case "$plain" in -* | .*) plain=file$plain ;; esac
-    [ ! -e "$PASTE_DIR/send/$plain" ] || { n=$((n + 1)); plain=$n-$plain; }
-    ln -s "$f" "$PASTE_DIR/send/$plain"
+    base=$plain n=0
+    while [ -e "$PASTE_DIR/send/$plain" ]; do n=$((n + 1)); plain=$n-$base; done
+    ln -s "$f" "$PASTE_DIR/send/$plain" || { jq -cn --arg f "${f##*/}" '{failed: "\($f) could not be read"}'; return 0; }
+    bytes=$((bytes + $(wc -c <"$f")))
   done <<EOF
 $files
 EOF
-  if [ "$(du -skL "$PASTE_DIR/send" | cut -f1)" -gt $((PASTE_MAX_MB * 1024)) ]; then
+  if [ "$bytes" -gt $((PASTE_MAX_MB * 1024 * 1024)) ]; then
     jq -cn --arg m "$PASTE_MAX_MB" '{failed: "that is more than \($m) MB. Copy it with: rex cp"}'
     return 0
   fi
   # A folder per paste. What is older than a week goes, so they do not pile up in the sandbox.
   # shellcheck disable=SC2016 # it is the sandbox that expands it
-  out=$(cd "$PASTE_DIR/send" && COPYFILE_DISABLE=1 tar --format ustar -chf - -- * | ssh -o BatchMode=yes -o ConnectTimeout=10 "$name.rex-sandbox" \
-    'umask 077; p=$HOME/.cache/rex-sandbox/pasted; mkdir -p "$p" && d=$(mktemp -d "$p/XXXXXX") && tar -xf - -C "$d" && echo "at $d"; find "$p" -mindepth 1 -maxdepth 1 -mtime +7 -exec rm -r {} +' 2>"$PASTE_DIR/why")
+  out=$(set -o pipefail; cd "$PASTE_DIR/send" && COPYFILE_DISABLE=1 tar --format ustar -chf - -- * | ssh -o BatchMode=yes -o ConnectTimeout=10 "$name.rex-sandbox" \
+    'umask 077; p=$HOME/.cache/rex-sandbox/pasted; mkdir -p "$p" && d=$(mktemp -d "$p/XXXXXX") && tar -xf - -C "$d" && echo "at $d"; find "$p" -mindepth 1 -maxdepth 1 -mtime +7 -exec rm -r {} + || true' 2>"$PASTE_DIR/why") || out=""
   at=$(printf '%s\n' "$out" | sed -n 's/^at //p' | tail -1)
   if [ -z "$at" ]; then
     jq -cn --arg n "$name" --arg w "$(tail -1 "$PASTE_DIR/why" | sed 's/^rex-sandbox: //')" '{failed: "it could not be sent to \($n). \($w)"}'
