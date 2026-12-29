@@ -60,8 +60,9 @@ chmod +x "$tmp/bin/"*
 # For what is at work: "screen <number> <written every> <read every> <program>" is a terminal, "look" a round of
 # looking at them, "later <seconds>" lets time pass, and "work <why>" and "still" check what the round says.
 # "talk <name>" is a conversation of the jcode in terminal 0, whose server is process 700, and "said <name> <who>
-# <kind> <when>" the last message in its journal. "job <name> <status> <wakes> <its jcode> <when it last spoke>" is
-# a job of jcode's.
+# <kind> <when>" the last message in its journal. "runs <name> <its jcode> <since>" puts it on jcode's list of the
+# conversations in a turn. "job <name> <status> <wakes> <its jcode> <when it last spoke>" is a job of jcode's, and
+# "alarm <when>" a wake it has set for later.
 hold() {
   # shellcheck disable=SC2016
   env T="$tmp" C="$tmp" BOOT_ID="$tmp/boot" HERE="$here" PATH="$tmp/bin:$PATH" \
@@ -92,6 +93,8 @@ hold() {
       : >"$T/jobs/$1.output"
       when "$T/jobs/$1.status.json" "$5"; when "$T/jobs/$1.output" "$5"
     }
+    runs() { mkdir -p "$T/jcode/streaming_pids" "$T/proc/$2"; echo "$2" >"$T/jcode/streaming_pids/$1"; when "$T/jcode/streaming_pids/$1" "$3"; }
+    alarm() { mkdir -p "$T/jcode/ambient"; jq -n --argjson t "$1" "[{scheduled_for: (\$t | todate | sub(\"Z\$\"; \".027136Z\"))}]" >"$T/jcode/ambient/queue.json"; }
     '"$2" || { echo "FAIL ($1)" >&2; exit 1; }
   echo "ok ($1)"
 }
@@ -158,7 +161,8 @@ hold "a terminal that is closed is forgotten" '
   screen 0 1 0 bash; look; work terminal
   rm "$T/pts/0"; look; still'
 
-# jcode draws its screen whether it works or not, so its own records decide.
+# jcode draws its screen whether it works or not, so its own records decide. These jcodes keep no list of their
+# turns, so their journals say it.
 hold "a jcode that waits for you: what it draws is not work, however often" '
   talk a; said a assistant text 100000
   screen 0 4 40 jcode; look; still; look; still
@@ -195,6 +199,22 @@ hold "a conversation whose jcode is gone" '
 hold "a conversation with no terminal counts too" '
   echo 700 >"$T/jcode/active_pids/b"; mkdir -p "$T/proc/700"; said b assistant tool_use 100000
   look; work turn'
+
+# jcode's own list of the conversations in a turn. Where it keeps one, the list decides and the journal does not.
+hold "a jcode that keeps a list of its turns: on the list is at work, and off it is not" '
+  talk a; screen 0 4 0 jcode
+  runs a 700 100000; look; work turn
+  rm "$T/jcode/streaming_pids/a"; said a assistant tool_use 100000; look; still'
+hold "a turn on the list whose jcode is gone, and one with no sign of life for half an hour" '
+  talk a; screen 0 4 0 jcode
+  runs a 701 100000; rmdir "$T/proc/701"; look; still
+  runs a 700 100000; later 1900; look; still
+  said a user tool_result $((now - 30)); look; work turn'
+hold "a wake set for later counts for the half hour before it" '
+  talk a; mkdir -p "$T/jcode/streaming_pids"
+  alarm $((now + 600)); look; work later
+  alarm $((now + 3600)); look; still
+  alarm $((now - 60)); look; still'
 
 # A job of jcode's. Its jcode is process 700.
 hold "a job that wakes its agent, with the turn over: half an hour after its last word" '

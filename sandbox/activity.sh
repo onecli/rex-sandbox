@@ -8,10 +8,12 @@
 #             screen every few seconds while it waits for you too, and no more often while it works in a tab you
 #             do not look at. So there only you count, typing: read in AGENT_TYPED seconds of the round or more.
 #             (The terminal itself answers a waiting agent about once a minute, for a second at a time.)
-#   turn      a turn of a jcode conversation is not over, by jcode's own journal of it: the model is answering, or
-#             a tool runs. For QUIET_AFTER seconds after the last sign of life, a job's words included
+#   turn      a turn of a jcode conversation runs: the model is answering, or a tool runs. jcode keeps a list of the
+#             conversations in a turn, and one that keeps none is judged by its journal of each conversation. For
+#             QUIET_AFTER seconds after the last sign of life, a job's words included
 #   job       a turn is over and its agent waits for a job of its own that wakes it at its end, such as a watch on
 #             a build. For QUIET_AFTER seconds after the job's last word
+#   later     a turn is over and its agent has set itself a wake within the next QUIET_AFTER seconds
 #
 # What no terminal shows. The watcher calls "hold <now> <last busy>" at every round. It sets HOLD to why the sandbox
 # should stay awake, or to nothing:
@@ -29,8 +31,8 @@ STEADY_AFTER=${STEADY_AFTER:-1800}
 AGENT_TYPED=${AGENT_TYPED:-3}
 PTS=${PTS:-/dev/pts}
 PROC=${PROC:-/proc}
-# Where jcode keeps its records: who is in which terminal, a journal of each conversation, the conversations that are
-# open, and a note of each job it runs in the background.
+# Where jcode keeps its records: who is in which terminal, the conversations that are open and those in a turn, a
+# journal of each conversation, the wakes it has set for later, and a note of each job it runs in the background.
 JCODE=${JCODE:-$HOME/.jcode}
 JOBS=${JOBS:-/tmp/jcode-bg-tasks}
 
@@ -53,7 +55,7 @@ look_at_terminals() { # seconds
   done
 }
 
-# Whether jcode is in front in a terminal and its journal is there to say whether it works. A jcode whose journal
+# Whether jcode is in front in a terminal and its records are there to say whether it works. A jcode whose records
 # cannot be found is judged like any other program: by what its terminal shows.
 jcode_in_front() { # pts/N
   local pid id
@@ -61,7 +63,7 @@ jcode_in_front() { # pts/N
   [ -n "$pid" ] || return 1
   id=$(head -1 "$JCODE/client_sessions/$pid" 2>/dev/null)
   [[ $id =~ ^[A-Za-z0-9_-]+$ ]] || return 1
-  [ -f "$JCODE/sessions/$id.journal.jsonl" ] || [ -f "$JCODE/sessions/$id.json" ]
+  [ -d "$JCODE/streaming_pids" ] || [ -f "$JCODE/sessions/$id.journal.jsonl" ] || [ -f "$JCODE/sessions/$id.json" ]
 }
 
 # Whether the last turn of a conversation is over: the last message in its journal is the agent's and asks for no
@@ -79,27 +81,43 @@ turn_over() { # journal
   [ "${TURN_OVER[$1]}" = yes ]
 }
 
-# What jcode's own records say of its agents, with or without a terminal. A conversation counts while its jcode is
-# alive: the server's, by the list of open conversations, or the screen's own, by who is in which terminal. A job
-# counts while the jcode that runs it is alive. A job that wakes nobody keeps nothing awake by itself (a demo
-# started in the background is one), but what it says is a sign of life for the turn that waits for it.
+# What jcode's own records say of its agents, with or without a terminal.
+#   A turn that runs. jcode keeps a file for each conversation in a turn, from the turn's start to its end
+#   ($JCODE/streaming_pids), with the number of the jcode that runs it. A jcode that keeps no such list is judged by
+#   its journals: of the conversations that are open, and of those in a terminal.
+#   A job that is running. One that wakes nobody keeps nothing awake by itself (a demo started in the background is
+#   one), but what it says is a sign of life for the turn that waits for it.
+#   A wake set for later (jcode's queue of them).
+# A turn and a job count while their jcode is alive.
 jcode_at_work() { # now
   local f id pid wake j t life=0 said=0 turn="" waking=""
-  for f in "$JCODE"/active_pids/* "$JCODE"/client_sessions/*; do
-    case "$f" in
-      */active_pids/*) id=${f##*/} pid=$(head -1 "$f" 2>/dev/null) ;;
-      *) pid=${f##*/} id="" ;;
-    esac
-    [[ $pid =~ ^[0-9]+$ ]] && [ -d "$PROC/$pid" ] || continue
-    [ -n "$id" ] || id=$(head -1 "$f" 2>/dev/null)
-    [[ $id =~ ^[A-Za-z0-9_-]+$ ]] || continue
-    j=$JCODE/sessions/$id.journal.jsonl
-    [ -f "$j" ] || continue
-    ! turn_over "$j" || continue
-    turn=1
-    t=${TURN_AT[$j]%% *}
-    [ "${t:-0}" -le "$life" ] || life=$t
-  done
+  if [ -d "$JCODE/streaming_pids" ]; then
+    for f in "$JCODE"/streaming_pids/*; do
+      pid=$(head -1 "$f" 2>/dev/null)
+      [[ $pid =~ ^[0-9]+$ ]] && [ -d "$PROC/$pid" ] || continue
+      turn=1
+      for j in "$f" "$JCODE/sessions/${f##*/}.journal.jsonl"; do
+        t=$(stat -c %Y "$j" 2>/dev/null) || continue
+        [ "$t" -le "$life" ] || life=$t
+      done
+    done
+  else
+    for f in "$JCODE"/active_pids/* "$JCODE"/client_sessions/*; do
+      case "$f" in
+        */active_pids/*) id=${f##*/} pid=$(head -1 "$f" 2>/dev/null) ;;
+        *) pid=${f##*/} id="" ;;
+      esac
+      [[ $pid =~ ^[0-9]+$ ]] && [ -d "$PROC/$pid" ] || continue
+      [ -n "$id" ] || id=$(head -1 "$f" 2>/dev/null)
+      [[ $id =~ ^[A-Za-z0-9_-]+$ ]] || continue
+      j=$JCODE/sessions/$id.journal.jsonl
+      [ -f "$j" ] || continue
+      ! turn_over "$j" || continue
+      turn=1
+      t=${TURN_AT[$j]%% *}
+      [ "${t:-0}" -le "$life" ] || life=$t
+    done
+  fi
   while IFS= read -r f; do
     pid="" wake=""
     read -r pid wake < <(jq -r 'select(.status == "running") | "\(.owner_pid // "-") \(.wake // false)"' "$f" 2>/dev/null)
@@ -115,6 +133,9 @@ jcode_at_work() { # now
     BUSY_WHY=turn
   elif [ -n "$waking" ] && [ $(($1 - said)) -lt "$QUIET_AFTER" ]; then
     BUSY_WHY=job
+  elif jq -e --argjson now "$1" --argjson within "$QUIET_AFTER" 'any(.[]?; (try (.scheduled_for | sub("\\.[0-9]+"; "")
+      | fromdateiso8601) catch 0) | . > $now and . <= $now + $within)' "$JCODE/ambient/queue.json" >/dev/null 2>&1; then
+    BUSY_WHY=later
   else
     return 1
   fi
