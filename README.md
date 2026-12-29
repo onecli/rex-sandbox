@@ -432,7 +432,7 @@ sequenceDiagram
   `ssh`, `account.read`. Boat's `full-sandbox` preset is not enough (it cannot create or resume). Such a key
   cannot make the `rex-sandbox` environment, so make one yourself, set it up as in
   [How it works](#how-it-works), and name it in `BOAT_ENVIRONMENT`.
-- **Leftovers.** `rex-sandbox doctor` lists sandboxes and vault sessions that carry a `rex-sandbox-` name
+- **Leftovers.** `rex-sandbox doctor` lists sandboxes of yours and vault sessions that carry a `rex-sandbox-` name
   but belong to no session on this computer, with the command that removes each. They can come from another
   computer of yours, so it never removes them by itself.
 - **With your computer off.** The plugin runs where your Rex server runs. Install it on a machine that is
@@ -607,6 +607,7 @@ sh test/install.sh                                                   # the insta
 sh test/relay.sh                                                     # the relay, against a service on this computer
 sh test/pack.sh                                                      # the first command: what is sent, and its size
 sh test/failed.sh                                                    # a sandbox that is not made: the environment, try again, close
+sh test/doctor.sh                                                    # what doctor calls a leftover: yours, not a teammate's
 sh test/provider.sh                                                  # another provider, a pretend one, with no Boat anywhere
 sh test/icon.sh                                                      # the mark before a session's name, and finding the session under any mark
 rex do test/smoke.lua plugin=$PWD/rex_sandbox.lua action=sessions    # one action, prompts answered by arguments
@@ -614,7 +615,7 @@ shellcheck -S warning bin/rex-sandbox examples/custom.sh install.sh providers/*.
 ```
 
 Every pull request into `main` runs the same checks in CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)):
-shellcheck and a syntax check of every script on Linux, then the five tests on Linux and on macOS, with the
+shellcheck and a syntax check of every script on Linux, then the tests on Linux and on macOS, with the
 stable Rex release. They need no Boat, no OneCLI and no Rex server. `main` takes changes only through a pull
 request whose checks passed.
 

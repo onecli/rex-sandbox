@@ -339,11 +339,14 @@ echo "ok (what was started again counts as activity, other services do not)"
 
 # ---- the steps of a wake
 
-steps() { # <what sessions/api-fix.waking holds, "" for no file>: what the note shows in half a second
+steps() { # <what sessions/api-fix.waking holds, "" for no file>: what the note shows, half a second after its first words
   rm -f "$tmp/state/sessions/api-fix.waking"
   [ -z "$1" ] || printf -- "$1" >"$tmp/state/sessions/api-fix.waking"
-  HERE="$here" REX_SANDBOX_HOME="$tmp/state" bash -c '. "$HERE/bin/rex-sandbox"; now_ms() { echo 9000; }
-    (wake_view api-fix; echo "ended $?") & p=$!; sleep 0.5; kill $p 2>/dev/null; wait $p 2>/dev/null; true' >"$tmp/out" 2>&1
+  : >"$tmp/out"
+  HERE="$here" T="$tmp" REX_SANDBOX_HOME="$tmp/state" bash -c '. "$HERE/bin/rex-sandbox"; now_ms() { echo 9000; }
+    (wake_view api-fix; echo "ended $?") & p=$!
+    # A busy machine can take longer than that to say anything.
+    for _ in $(seq 100); do [ ! -s "$T/out" ] || break; sleep 0.1; done; sleep 0.5; kill $p 2>/dev/null; wait $p 2>/dev/null; true' >"$tmp/out" 2>&1
 }
 steps ''
 grep -q '^ended 1$' "$tmp/out" || fail "no wake" "$(cat "$tmp/out")"
