@@ -1,6 +1,7 @@
 #!/bin/sh
-# What keeps a sandbox awake that no terminal shows (sandbox/activity.sh): a silent command, and somebody who uses
-# a demo's link. With a pretend ss and ip and a clock of its own. Makes no sandbox and reaches nothing outside.
+# What keeps a sandbox awake (sandbox/activity.sh): what its terminals show, with an agent in front or not, a silent
+# command, a job an agent waits for, and somebody who uses a demo's link. With a pretend ss, ip, ps, stat and sleep,
+# and a clock of its own. Makes no sandbox and reaches nothing outside.
 # (activity.sh runs in the sandbox, whose bash is a new one. A Mac's own bash is too old for it, so there this
 # needs another, and says so when there is none.)
 set -eu
@@ -24,20 +25,64 @@ case "$1" in
   *) cat "$T/conns" 2>/dev/null ;;
 esac
 EOF
+# The terminals have a clock of seconds, $T/tick, which "sleep" moves. $T/screens has a line per terminal: its
+# number, written every so many seconds and read every so many (0 is never), and the program in front with its
+# command. "stat" says by these when a terminal was written and read, and "ps" what is in front. A file's own
+# time (stat -c %Y) is the one $T/times gives it, and a file with none is not there.
+cat >"$tmp/bin/sleep" <<'EOF'
+#!/bin/sh
+echo $(($(cat "$T/tick") + ${1%.*})) >"$T/tick"
+EOF
+cat >"$tmp/bin/stat" <<'EOF'
+#!/bin/sh
+format=$2
+shift 2
+tick=$(cat "$T/tick")
+for f in "$@"; do
+  if [ "$format" = %Y ]; then
+    t=$(awk -v f="$f" '$1 == f { print $2 }' "$T/times")
+    [ -n "$t" ] || exit 1
+    echo "$t"
+  else
+    awk -v f="$f" -v n="${f##*/}" -v tick="$tick" \
+      '$1 == n { print f, ($3 > 0 ? int(tick / $3) : 0), ($2 > 0 ? int(tick / $2) : 0) }' "$T/screens"
+  fi
+done
+EOF
+cat >"$tmp/bin/ps" <<'EOF'
+#!/bin/sh
+awk -v n="${2#pts/}" '$1 == n { print "Ss bash -bash"; print "S+", $4, $5 }' "$T/screens"
+EOF
 chmod +x "$tmp/bin/"*
 
 # hold <case> <bash that plays rounds>. "conn <local> <peer> <bytes>" adds a connection, "round <seconds>" lets time
-# pass, 20 seconds a round, with nothing else changing, and "is" checks HOLD.
+# pass, 20 seconds a round, with nothing else changing, and "is" checks HOLD. For the terminals: "screen <number>
+# <written every> <read every> <program> <command>" is a terminal, "look" a round of looking at them, and "busy" and
+# "still" check what that round says. "job <name> <status> <wakes> <pid of its jcode> <time of its last word>" is a
+# job of jcode's.
 hold() {
   # shellcheck disable=SC2016
-  env T="$tmp" C="$tmp" BOOT_ID="$tmp/boot" HERE="$here" PATH="$tmp/bin:$PATH" "$new" -c '
+  env T="$tmp" C="$tmp" BOOT_ID="$tmp/boot" HERE="$here" PATH="$tmp/bin:$PATH" \
+    PTS="$tmp/pts" JOBS="$tmp/jobs" PROC="$tmp/proc" "$new" -c '
     . "$HERE/providers/boat/visits.sh"; . "$HERE/sandbox/activity.sh"
     now=100000 busy=100000
     : >"$T/conns"; : >"$T/open"
+    echo 0 >"$T/tick"; : >"$T/screens"; : >"$T/times"
+    rm -rf "$T/pts" "$T/jobs" "$T/proc"; mkdir -p "$T/pts" "$T/jobs" "$T/proc"
     conn() { grep -v " $1 $2 " "$T/conns" >"$T/c"; echo "ESTAB 0 0 $1 $2 cubic bytes_received:$3 x" >>"$T/c"; mv "$T/c" "$T/conns"; }
     round() { local i; for ((i = 0; i < $1; i += 20)); do now=$((now + 20)); hold "$now" "$busy"; done; }
     front() { printf "block:1\037%s\037/web\037%s\037%s\037\n" "$1" "$2" "$3" >"$T/open"; }
     is() { [ "$HOLD" = "$1" ] || { echo "HOLD is \"$HOLD\" and not \"$1\", at $((now - 100000)) s" >&2; exit 1; }; }
+    screen() { grep -v "^$1 " "$T/screens" >"$T/s"; echo "$*" >>"$T/s"; mv "$T/s" "$T/screens"; : >"$T/pts/$1"; }
+    look() { look_at_terminals 20; }
+    busy() { terminals_busy 20 || { echo "the terminals are still, at second $(cat "$T/tick")" >&2; exit 1; }; }
+    still() { ! terminals_busy 20 || { echo "the terminals are busy, at second $(cat "$T/tick")" >&2; exit 1; }; }
+    job() {
+      printf "{\n  \"task_id\": \"%s\",\n  \"status\": \"%s\",\n  \"wake\": %s,\n  \"owner_pid\": %s\n}\n" "$1" "$2" "$3" "$4" >"$T/jobs/$1.status.json"
+      : >"$T/jobs/$1.output"
+      grep -v "/jobs/$1[.]" "$T/times" >"$T/s"
+      echo "$T/jobs/$1.status.json $5" >>"$T/s"; echo "$T/jobs/$1.output $5" >>"$T/s"; mv "$T/s" "$T/times"
+    }
     '"$2" || { echo "FAIL ($1)" >&2; exit 1; }
   echo "ok ($1)"
 }
@@ -92,3 +137,53 @@ hold "a page left open that asks for news: half an hour, and a click counts agai
   for ((k = 0; k < 85; k++)); do b=$((b + 400)); conn 10.0.0.5:4100 10.0.0.5:51000 $b; round 20; done; is visit
   for ((k = 0; k < 10; k++)); do b=$((b + 400)); conn 10.0.0.5:4100 10.0.0.5:51000 $b; round 20; done; is ""
   b=$((b + 9000)); conn 10.0.0.5:4100 10.0.0.5:51000 $b; round 20; is visit'
+
+# What the terminals show. An agent that waits draws its screen every few seconds, one at work every second.
+hold "an agent that waits for you draws its screen now and then, and that is not work" '
+  screen 0 4 40 jcode /home/user/.jcode/builds/1/jcode-linux-x86_64.bin
+  look; still; look; still; look; still
+  screen 0 3 40 jcode /opt/jcode; look; still'
+hold "an agent at work draws all the time" '
+  screen 0 4 0 jcode /opt/jcode; look; still
+  screen 0 1 0 jcode /opt/jcode; look; busy
+  screen 0 2 0 claude /usr/bin/claude; look; busy
+  screen 0 4 0 claude /usr/bin/claude; look; still'
+hold "you, typing to an agent" '
+  screen 0 4 0 codex /usr/bin/codex; look; still
+  screen 0 4 5 codex /usr/bin/codex; look; busy'
+hold "an agent we know by the name of its command, and a program that is not one" '
+  screen 0 4 0 kimi /usr/local/bin/kimi; look; still
+  screen 0 4 0 node /usr/local/bin/server.js; look; busy'
+hold "a shell or a program: one word, said or heard, counts" '
+  screen 0 0 0 bash -bash; look; still
+  screen 0 19 0 bash -bash; look; busy
+  screen 1 0 0 pnpm /usr/bin/pnpm; look; busy
+  rm "$T/pts/0"; look; still
+  screen 1 0 17 pnpm /usr/bin/pnpm; look; busy'
+hold "an agent that waits beside a shell: the shell decides" '
+  screen 0 4 40 jcode /opt/jcode
+  screen 1 0 0 bash -bash
+  look; still
+  screen 1 15 0 bash -bash; look; busy'
+hold "a terminal that is closed is forgotten" '
+  screen 0 1 0 bash -bash; look; busy
+  rm "$T/pts/0"; look; still'
+
+# A job an agent waits for with its turn over. Its jcode is process 700.
+hold "a job that wakes its agent holds like a silent command: half an hour after its last word" '
+  mkdir "$T/proc/700"
+  job watch running true 700 100000
+  round 1780; is job
+  round 40; is ""
+  job watch running true 700 $((now - 20)); round 20; is job'
+hold "a job that wakes nobody, one that ended, and one whose jcode is gone" '
+  mkdir "$T/proc/700"
+  job a running false 700 100000; round 20; is ""
+  job a completed true 700 100000; round 20; is ""
+  job a running true 701 100000; round 20; is ""
+  job a running true 700 100000; round 20; is job'
+hold "a silent command comes first, and a visit before both" '
+  mkdir "$T/proc/700"
+  job watch running true 700 100000
+  front now run "/usr/bin/pnpm test"; round 20; is command:pnpm
+  conn 10.0.0.5:4100 10.0.0.5:51000 700; round 20; is visit'
