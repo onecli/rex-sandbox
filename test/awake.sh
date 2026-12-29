@@ -61,8 +61,8 @@ chmod +x "$tmp/bin/"*
 # looking at them, "later <seconds>" lets time pass, and "work <why>" and "still" check what the round says.
 # "talk <name>" is a conversation of the jcode in terminal 0, whose server is process 700, and "said <name> <who>
 # <kind> <when>" the last message in its journal. "runs <name> <its jcode> <since>" puts it on jcode's list of the
-# conversations in a turn. "job <name> <status> <wakes> <its jcode> <when it last spoke>" is a job of jcode's, and
-# "alarm <when>" a wake it has set for later.
+# conversations in a turn. "job <name> <status> <wakes> <its jcode> <when it last spoke> [conversation]" is a job of
+# jcode's, and "alarm <when>" a wake it has set for later.
 hold() {
   # shellcheck disable=SC2016
   env T="$tmp" C="$tmp" BOOT_ID="$tmp/boot" HERE="$here" PATH="$tmp/bin:$PATH" \
@@ -89,7 +89,7 @@ hold() {
       when "$T/jcode/sessions/$1.journal.jsonl" "$4"
     }
     job() {
-      printf "{\n  \"task_id\": \"%s\",\n  \"status\": \"%s\",\n  \"wake\": %s,\n  \"owner_pid\": %s\n}\n" "$1" "$2" "$3" "$4" >"$T/jobs/$1.status.json"
+      printf "{\n  \"task_id\": \"%s\",\n  \"status\": \"%s\",\n  \"wake\": %s,\n  \"owner_pid\": %s,\n  \"session_id\": \"%s\"\n}\n" "$1" "$2" "$3" "$4" "${6:--}" >"$T/jobs/$1.status.json"
       : >"$T/jobs/$1.output"
       when "$T/jobs/$1.status.json" "$5"; when "$T/jobs/$1.output" "$5"
     }
@@ -173,12 +173,13 @@ hold "a jcode at work, by its own journal: a tool runs, or the model is answerin
   said a user tool_result 100010; look; work turn
   said a user text 100020; look; work turn
   said a assistant text 100030; look; still'
-hold "a turn with no sign of life for half an hour is over, unless its job still speaks" '
+hold "a turn with no sign of life for half an hour is over, unless a job of its own conversation still speaks" '
   talk a; screen 0 4 0 jcode
   said a assistant tool_use 100000
   later 1780; look; work turn
   later 40; look; still
-  job tests running false 700 $((now - 60)); look; work turn'
+  job other running false 700 $((now - 60)) b; look; still
+  job tests running false 700 $((now - 60)) a; look; work turn'
 hold "the terminal answers a waiting jcode now and then, and that is not you" '
   talk a; said a assistant text 100000
   screen 0 4 9 jcode; look; still'
@@ -189,6 +190,9 @@ hold "you, typing to a jcode that waits" '
 hold "a jcode whose records are not there, and another agent: what the terminal shows counts, as before" '
   screen 0 4 0 jcode; look; work terminal
   rm "$T/pts/0"; screen 1 4 0 claude; look; work terminal'
+hold "a jcode with a file of its conversation and no journal of it: what the terminal shows counts, as before" '
+  echo a >"$T/jcode/client_sessions/1000"; mkdir -p "$T/proc/1000"; : >"$T/jcode/sessions/a.json"
+  screen 0 4 0 jcode; look; work terminal'
 hold "a journal that cannot be read is a turn that is not over" '
   talk a; screen 0 0 0 jcode
   echo "{not json" >"$T/jcode/sessions/a.journal.jsonl"; when "$T/jcode/sessions/a.journal.jsonl" 100000
@@ -223,6 +227,12 @@ hold "a job that wakes its agent, with the turn over: half an hour after its las
   later 1780; look; work job
   later 40; look; still
   job watch running true 700 $((now - 20)); look; work job'
+hold "a job that wakes its agent counts by its own words, not by those of a job that wakes nobody" '
+  talk a; said a assistant text 100000
+  job watch running true 700 100000 a
+  later 1900
+  job demo running false 700 $((now - 5)) a; look; still
+  job watch running true 700 $((now - 5)) a; look; work job'
 hold "a job that wakes nobody, one that ended, and one whose jcode is gone" '
   talk a; said a assistant text 100000
   job a running false 700 100000; look; still

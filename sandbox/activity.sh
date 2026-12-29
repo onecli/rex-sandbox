@@ -55,15 +55,16 @@ look_at_terminals() { # seconds
   done
 }
 
-# Whether jcode is in front in a terminal and its records are there to say whether it works. A jcode whose records
-# cannot be found is judged like any other program: by what its terminal shows.
+# Whether jcode is in front in a terminal and its records are there to say whether it works: its list of the
+# conversations in a turn, or else the journal of this one. Without them it is judged like any other program, by
+# what its terminal shows. (A conversation that has not had a turn yet has no journal.)
 jcode_in_front() { # pts/N
   local pid id
   pid=$(ps -t "$1" -o pid=,stat=,comm= 2>/dev/null | awk '$2 ~ /\+/ && $3 == "jcode" { print $1; exit }')
   [ -n "$pid" ] || return 1
   id=$(head -1 "$JCODE/client_sessions/$pid" 2>/dev/null)
   [[ $id =~ ^[A-Za-z0-9_-]+$ ]] || return 1
-  [ -d "$JCODE/streaming_pids" ] || [ -f "$JCODE/sessions/$id.journal.jsonl" ] || [ -f "$JCODE/sessions/$id.json" ]
+  [ -d "$JCODE/streaming_pids" ] || [ -f "$JCODE/sessions/$id.journal.jsonl" ]
 }
 
 # Whether the last turn of a conversation is over: the last message in its journal is the agent's and asks for no
@@ -86,16 +87,17 @@ turn_over() { # journal
 #   ($JCODE/streaming_pids), with the number of the jcode that runs it. A jcode that keeps no such list is judged by
 #   its journals: of the conversations that are open, and of those in a terminal.
 #   A job that is running. One that wakes nobody keeps nothing awake by itself (a demo started in the background is
-#   one), but what it says is a sign of life for the turn that waits for it.
+#   one), but what it says is a sign of life for the turn of its own conversation, which may be waiting for it. A
+#   job that wakes its agent counts by what it says itself, not by what another job says.
 #   A wake set for later (jcode's queue of them).
 # A turn and a job count while their jcode is alive.
 jcode_at_work() { # now
-  local f id pid wake j t life=0 said=0 turn="" waking=""
+  local f id pid wake of j t life=0 said woke=0 turns=" " waking=""
   if [ -d "$JCODE/streaming_pids" ]; then
     for f in "$JCODE"/streaming_pids/*; do
       pid=$(head -1 "$f" 2>/dev/null)
       [[ $pid =~ ^[0-9]+$ ]] && [ -d "$PROC/$pid" ] || continue
-      turn=1
+      turns="$turns${f##*/} "
       for j in "$f" "$JCODE/sessions/${f##*/}.journal.jsonl"; do
         t=$(stat -c %Y "$j" 2>/dev/null) || continue
         [ "$t" -le "$life" ] || life=$t
@@ -113,25 +115,28 @@ jcode_at_work() { # now
       j=$JCODE/sessions/$id.journal.jsonl
       [ -f "$j" ] || continue
       ! turn_over "$j" || continue
-      turn=1
+      turns="$turns$id "
       t=${TURN_AT[$j]%% *}
       [ "${t:-0}" -le "$life" ] || life=$t
     done
   fi
   while IFS= read -r f; do
-    pid="" wake=""
-    read -r pid wake < <(jq -r 'select(.status == "running") | "\(.owner_pid // "-") \(.wake // false)"' "$f" 2>/dev/null)
+    pid="" wake="" of="" said=0
+    read -r pid wake of < <(jq -r 'select(.status == "running") | "\(.owner_pid // "-") \(.wake // false) \(.session_id // "-")"' "$f" 2>/dev/null)
     [[ $pid =~ ^[0-9]+$ ]] && [ -d "$PROC/$pid" ] || continue
-    [ "$wake" != true ] || waking=1
     for j in "$f" "${f%.status.json}.output"; do
       t=$(stat -c %Y "$j" 2>/dev/null) || continue
       [ "$t" -le "$said" ] || said=$t
     done
+    if [ "$wake" = true ]; then
+      waking=1
+      [ "$said" -le "$woke" ] || woke=$said
+    fi
+    case "$turns" in *" $of "*) [ "$said" -le "$life" ] || life=$said ;; esac
   done < <(grep -ls '"status": *"running"' "$JOBS"/*.status.json 2>/dev/null)
-  [ "$said" -le "$life" ] || life=$said
-  if [ -n "$turn" ] && [ $(($1 - life)) -lt "$QUIET_AFTER" ]; then
+  if [ "$turns" != " " ] && [ $(($1 - life)) -lt "$QUIET_AFTER" ]; then
     BUSY_WHY=turn
-  elif [ -n "$waking" ] && [ $(($1 - said)) -lt "$QUIET_AFTER" ]; then
+  elif [ -n "$waking" ] && [ $(($1 - woke)) -lt "$QUIET_AFTER" ]; then
     BUSY_WHY=job
   elif jq -e --argjson now "$1" --argjson within "$QUIET_AFTER" 'any(.[]?; (try (.scheduled_for | sub("\\.[0-9]+"; "")
       | fromdateiso8601) catch 0) | . > $now and . <= $now + $within)' "$JCODE/ambient/queue.json" >/dev/null 2>&1; then
