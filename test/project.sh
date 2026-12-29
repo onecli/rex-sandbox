@@ -130,7 +130,9 @@ inside() {
   mkdir -p "$home/$c"
   home=$(cd "$home" && pwd -P)
   printf '%s\n' "$2" >"$home/$c/project.json"
-  env HOME="$home" PATH="$tmp/bin:$PATH" REX_BLOCK=block:1 GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_COUNT=1 \
+  # Without what the terminal this test runs in has: over ssh that is an SSH_TTY of its own.
+  env -u SSH_TTY -u JCODE_PERF_TIER -u JCODE_MERMAID_PICKER_PROBE \
+    HOME="$home" PATH="$tmp/bin:$PATH" REX_BLOCK=block:1 GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_COUNT=1 \
     GIT_CONFIG_KEY_0="url.file://$tmp/remote/.insteadOf" GIT_CONFIG_VALUE_0=https://github.com/ \
     "$real_bash" "$here/sandbox/project.sh" >"$home/out" 2>&1 </dev/null || fail "$1" "$(cat "$home/out")"
 }
