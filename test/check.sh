@@ -1,5 +1,5 @@
 #!/bin/sh
-# Loads rex_sandbox.lua into a throwaway Rex config and checks that its two actions load without errors,
+# Loads rex_sandbox.lua into a throwaway Rex config and checks that its three actions load without errors,
 # with the right names and titles. Changes nothing in your own config and makes no sandbox.
 set -eu
 here=$(cd "$(dirname "$0")/.." && pwd)
@@ -28,15 +28,24 @@ require("rex_sandbox").setup{ $2 }
 rex.action = real
 EOF
   out=$("$rex" config check "$tmp/init.lua") || { echo "$out"; echo "FAIL ($1): the config has errors" >&2; exit 1; }
-  echo "$out" | grep -q '^actions: 2$' || { echo "$out"; echo "FAIL ($1): expected 2 actions" >&2; exit 1; }
+  echo "$out" | grep -q '^actions: 3$' || { echo "$out"; echo "FAIL ($1): expected 3 actions" >&2; exit 1; }
   echo "$out" | grep -q "^bindings: $5\$" || { echo "$out"; echo "FAIL ($1): expected $5 bindings" >&2; exit 1; }
-  echo "ok ($1): 2 actions, $5 bindings"
+  echo "ok ($1): 3 actions, $5 bindings"
 }
 
-check default '' '^sandbox_[a-z]+$' '^Sandbox: ' 0
-check keys 'keys = { new = "cmd+shift+n", sessions = "cmd+shift+b" }' '^sandbox_[a-z]+$' '^Sandbox: ' 2
-check label 'label = "Work Mac"' '^sandbox_work_mac_[a-z]+$' '^Sandbox %(Work Mac%): ' 0
-check options 'vault = "work", services = "github", size = "small", idle_minutes = 30' '^sandbox_[a-z]+$' '^Sandbox: ' 0
+# On a Mac the plugin takes Cmd+V too.
+mac=0
+[ ! -x /usr/bin/osascript ] || mac=1
+check default '' '^sandbox_[a-z]+$' '^Sandbox: ' $mac
+check keys 'keys = { new = "cmd+shift+n", sessions = "cmd+shift+b" }' '^sandbox_[a-z]+$' '^Sandbox: ' $((2 + mac))
+check "no paste" 'keys = { paste = false }' '^sandbox_[a-z]+$' '^Sandbox: ' 0
+check label 'label = "Work Mac"' '^sandbox_work_mac_[a-z]+$' '^Sandbox %(Work Mac%): ' $mac
+check options 'vault = "work", services = "github", size = "small", idle_minutes = 30' '^sandbox_[a-z]+$' '^Sandbox: ' $mac
+
+# A Cmd+V of your own stays yours.
+printf 'rex.bind("cmd+v", "pane.paste")\nrequire("rex_sandbox").setup()\nassert(#rex.bindings{ key = "cmd+v" } == 1 and rex.bindings{ key = "cmd+v" }[1].action == "pane.paste")\n' >"$tmp/init.lua"
+out=$("$rex" config check "$tmp/init.lua" 2>&1) || { echo "$out"; echo "FAIL (your own Cmd+V): it was taken" >&2; exit 1; }
+echo "ok (your own Cmd+V): it is left alone"
 
 # The door that New Session's tab draws: it compiles, with warnings on.
 perl -wc "$here/bin/rex-sandbox-door" 2>&1 | grep -q 'syntax OK' || { perl -wc "$here/bin/rex-sandbox-door"; echo "FAIL (door): perl -wc" >&2; exit 1; }

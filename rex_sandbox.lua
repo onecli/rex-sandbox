@@ -3,6 +3,7 @@
 --   require("rex_sandbox").setup()                                   -- defaults below
 --   require("rex_sandbox").setup{ vault = "work", idle_minutes = 30 }
 --   require("rex_sandbox").setup{ keys = { new = "cmd+shift+n", sessions = "cmd+shift+b" } }
+--   require("rex_sandbox").setup{ keys = { paste = false } }         -- leave Cmd+V to Rex alone
 --
 -- Every action runs the rex-sandbox command on the machine that runs your Rex server (your Mac, or an
 -- always-on machine). The plugin holds no token and makes no network calls of its own.
@@ -22,6 +23,7 @@ M.defaults = {
   keys = {               -- false leaves an action unbound
     new = false,
     sessions = false,
+    paste = "cmd+v",     -- on a Mac, and only when your config has not given the key to something else
   },
 }
 
@@ -295,6 +297,60 @@ function M.setup(opts)
       end
     end,
   }
+
+  -- Cmd+V. Rex pastes, as it always does, except for a picture or files in a sandbox's terminal: Rex cannot send
+  -- those to another computer than its server's. The helper does, and their paths there are pasted, which is what
+  -- Rex does on this computer. An agent takes the path of a picture as the picture.
+  local TERMINAL = "com.superlogical.terminal"
+  local STATE = os.getenv("REX_SANDBOX_HOME") or (HOME .. "/.config/rex-sandbox")
+
+  -- The sandbox a terminal runs in, or nil.
+  local function sandbox_of(block_id)
+    local list = block_id and rex.session.list_blocks{}
+    for _, b in ipairs(list and list.blocks or {}) do
+      if b.block_id == block_id and b.host and b.creator_name == TERMINAL then
+        local hosts = rex.call("hosts.list", {})
+        for _, h in ipairs(hosts and hosts.hosts or {}) do
+          if h.id == b.host and h.label and is_file(STATE .. "/sessions/" .. h.label .. ".json") then return h.label end
+        end
+      end
+    end
+  end
+
+  rex.action{
+    name = PREFIX .. "paste",
+    title = TITLE .. "Paste",
+    description = "Pastes the clipboard. A picture or files go to the sandbox first.",
+    category = cfg.category,
+    keywords = "paste clipboard picture image screenshot file upload",
+    run = function(ctx)
+      -- Whatever goes wrong in looking, Rex still pastes. Only a picture that could not be sent is an error.
+      local res = {}
+      if not ctx.server and ctx.client_id then
+        local ok, answer = pcall(function()
+          local name = sandbox_of(ctx.block_id)
+          return name and run({ "paste", name, ctx.client_id }, 28)
+        end)
+        if ok and answer then res = answer end
+      end
+      if res.failed then error("rex-sandbox: " .. res.failed, 0) end
+      if res.paste then
+        -- Not the terminal's own "input": the Rex of a sandbox can be 1.0, which does not have it.
+        local _, err = rex.call("block.event", {
+          session_id = ctx.session_id, block_id = ctx.block_id, event = { type = "paste", payload = { text = res.paste } },
+        })
+        if err ~= nil then error("rex-sandbox: " .. tostring(err), 0) end
+        return
+      end
+      rex.client.queue("pane.paste")
+    end,
+  }
+
+  -- Cmd+V is taken by default, so not where it could do nothing more than Rex, nor from a binding of yours.
+  if keys.paste and not (opts.keys and opts.keys.paste) then
+    local ok, yours = pcall(function() return #rex.bindings{ key = keys.paste } > 0 end)
+    if not is_file("/usr/bin/osascript") or not ok or yours then keys.paste = false end
+  end
 
   for name, key in pairs(keys) do
     if key then rex.bind(key, PREFIX .. name) end
