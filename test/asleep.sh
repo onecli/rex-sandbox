@@ -8,7 +8,11 @@ here=$(cd "$(dirname "$0")/.." && pwd)
 rex=${REX:-rex}
 command -v "$rex" >/dev/null 2>&1 || rex="/Applications/Rex.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex"
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
+# Every shell this test starts carries this mark as its name ($0), so the ones it left behind are found (stray)
+# and, should the test stop halfway, are ended with it.
+mark="rex-sandbox-test-asleep:$tmp"
+stray() { ps -Aeo args | grep -F "$mark" | grep -vc grep || true; }
+trap 'pkill -f "$mark" 2>/dev/null || true; rm -rf "$tmp"' EXIT
 
 fail() {
   echo "FAIL ($1): $2" >&2
@@ -279,13 +283,14 @@ asleep() {
   rm -f "$tmp/calls"
   mkdir -p "$tmp/state/sessions"
   echo '{"name":"api-fix","id":"bx_1"}' >"$tmp/state/sessions/api-fix.json"
-  printf '%b' "$3" | HERE="$here" LEFT=$1 ENDS=$2 T=$tmp REX_SANDBOX_HOME="$tmp/state" REX_BLOCK=block:1 bash -c '
+  mkdir -p "$tmp/t"
+  printf '%b' "$3" | HERE="$here" LEFT=$1 ENDS=$2 T=$tmp TMPDIR="$tmp/t" REX_SANDBOX_HOME="$tmp/state" REX_BLOCK=block:1 bash -c '
     . "$HERE/bin/rex-sandbox" || exit 1
     fake_rex() { case "$*" in *hosts.list*) echo "{\"hosts\":[{\"id\":\"h1\",\"label\":\"api-fix\"}]}" ;;
       *"block ls"*) [ "$LEFT" = 1 ] && echo "{\"blocks\":[{\"host\":\"h1\"}]}" || echo "{\"blocks\":[{}]}" ;; esac; }
     sleep() { :; }
     REX=fake_rex SELF=$T/fake-self
-    cmd_asleep api-fix' >"$tmp/out" 2>&1 || fail "asleep" "$(cat "$tmp/out")"
+    cmd_asleep api-fix' "$mark" >"$tmp/out" 2>&1 || fail "asleep" "$(cat "$tmp/out")"
 }
 calls() { [ -f "$tmp/calls" ] && tr '\n' ',' <"$tmp/calls" || true; }
 asleep 1 0 ''
@@ -301,23 +306,31 @@ asleep 1 '1 0' '\n\n'
 [ "$(calls)" = "wake api-fix,wake api-fix," ] && grep -q 'Boat said no' "$tmp/out" || fail "a wake that fails" "$(cat "$tmp/out")"
 echo "ok (a wake that fails is said, and Enter tries again)"
 
+# The tab is over: the watcher that shows a wake's steps ended with it, and so did the note of a failed wake.
+# Under bash 3.2 the watcher went on for good, with "sleep" out of the way here as a loop that never rests.
+for _ in 1 2 3 4 5 6 7 8 9 10; do [ "$(stray)" = 0 ] && break; sleep 0.2; done
+[ "$(stray)" = 0 ] || fail "nothing is left running" "$(ps -Aeo pid,ppid,args | grep -F "$mark" | grep -v grep | cut -c1-80)"
+[ -z "$(ls "$tmp/t")" ] || fail "no file is left" "$(ls "$tmp/t")"
+echo "ok (when the tab is over, its watcher has ended and its file is gone)"
+
 # The note closes while the wake is under way, as when its terminal is back first: the wake goes on.
 printf '\n' >"$tmp/enter"
 # With a terminal of the sandbox left (1), as nearly always, and with none (0).
 for left in 1 0; do
 rm -f "$tmp/calls"
-SLOW=1 HERE="$here" LEFT=$left ENDS="0 0" T=$tmp REX_SANDBOX_HOME="$tmp/state" perl -e '
+SLOW=1 HERE="$here" LEFT=$left ENDS="0 0" T=$tmp TMPDIR="$tmp/t" REX_SANDBOX_HOME="$tmp/state" perl -e '
   use POSIX; my $p = fork; if (!$p) { POSIX::setsid(); exec @ARGV }
   for (1 .. 150) { last if -s "$ENV{T}/calls"; select(undef, undef, undef, 0.1) }
   kill "HUP", -$p; kill "KILL", -$p; waitpid $p, 0' bash -c '
   . "$HERE/bin/rex-sandbox"; fake_rex() { case "$*" in *hosts.list*) echo "{\"hosts\":[{\"id\":\"h1\",\"label\":\"api-fix\"}]}" ;;
     *"block ls"*) [ "$LEFT" = 1 ] && echo "{\"blocks\":[{\"host\":\"h1\"}]}" || echo "{\"blocks\":[{}]}" ;; esac; }
-  REX=fake_rex SELF=$T/fake-self; cmd_asleep api-fix <"$T/enter"' >/dev/null 2>&1 || true
+  REX=fake_rex SELF=$T/fake-self; cmd_asleep api-fix <"$T/enter"' "$mark" >/dev/null 2>&1 || true
 for _ in 1 2 3 4 5 6 7 8 9 10; do case "$(calls)" in *done,) break ;; esac; sleep 1; done
 want="wake api-fix,done,"
 [ "$left" = 1 ] || want="wake api-fix --into-tab,done,"
 [ "$(calls)" = "$want" ] || fail "the note closes first" "$(calls)"
 done
+[ "$(stray)" = 0 ] || fail "nothing is left running after a tab that was closed" "$(ps -Aeo pid,ppid,args | grep -F "$mark" | grep -v grep | cut -c1-80)"
 echo "ok (the note closes first: the wake goes on)"
 
 # Under the name of the program that was open: perl holds the terminal under that name while the note runs.
