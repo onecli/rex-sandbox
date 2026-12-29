@@ -363,7 +363,7 @@ echo "ok (the steps of a wake show while it is under way, with how long each too
 
 mkdir -p "$tmp/bin"
 for a in claude jcode codex opencode pi cursor-agent; do
-  printf '#!/bin/sh\necho "$(basename "$0") $* in $(basename "$PWD")" >>"$HOME/ran"\n' >"$tmp/bin/$a"
+  printf '#!/bin/sh\necho "$(basename "$0") $* in $(basename "$PWD")" >>"$HOME/ran"\necho "${JCODE_MERMAID_PICKER_PROBE:-}" >"$HOME/images"\n' >"$tmp/bin/$a"
 done
 printf '#!/bin/sh\necho "${STOPPING:-running}"\n' >"$tmp/bin/systemctl"
 chmod +x "$tmp/bin/"*
@@ -379,6 +379,21 @@ echo now >"$tmp/boot"
 remember hook && remember hook
 [ "$(grep -c 'remember.sh back' "$home/.profile")" = 1 ] && ! grep -q -- --resume "$home/.profile" || fail "the profile" "$(cat "$home/.profile")"
 echo "ok (the login shell gets its line once, and the older one goes)"
+
+# images <TERM_PROGRAM> [value of your own]: what a login shell there tells jcode about images
+images() {
+  echo 'echo "images=${JCODE_MERMAID_PICKER_PROBE:-}"' |
+    env -i HOME="$home" PATH="$PATH" TERM=dumb TERM_PROGRAM="$1" ${2:+JCODE_MERMAID_PICKER_PROBE="$2"} bash -li 2>/dev/null | grep '^images='
+}
+[ "$(grep -c JCODE_MERMAID_PICKER_PROBE "$home/.profile")" = 1 ] || fail "images" "$(cat "$home/.profile")"
+[ "$(images rex)" = images=1 ] && [ "$(images rex 0)" = images=0 ] && [ "$(images other)" = images= ] ||
+  fail "images" "rex: $(images rex), your own: $(images rex 0), another terminal: $(images other)"
+echo "ok (jcode in a Rex terminal asks it for images, unless you said otherwise)"
+# A sandbox of before this has only the line that opens the agent again. It gets the new one too.
+grep -v JCODE_MERMAID_PICKER_PROBE "$home/.profile" >"$tmp/profile" && cat "$tmp/profile" >"$home/.profile"
+remember hook
+[ "$(images rex)" = images=1 ] && [ "$(grep -c 'remember.sh back' "$home/.profile")" = 1 ] || fail "images, an older sandbox" "$(cat "$home/.profile")"
+echo "ok (an older sandbox gets that at its next wake)"
 
 # open <terminal> <start> <folder> <kind> <what> <options>: a line of the note
 open() { printf '%s\037%s\037%s\037%s\037%s\037%s\n' "$@"; }
@@ -406,6 +421,8 @@ echo "ok (Claude Code: the same conversation, folder and options, once)"
 login block:2
 [ "$(ran)" = "jcode --resume session_x_1 in web" ] || fail "jcode" "$(ran)"
 echo "ok (jcode: the same conversation)"
+[ "$(cat "$home/images")" = 1 ] || fail "jcode, images" "opened again without them"
+echo "ok (jcode: with images)"
 {
   open block:11 before "$home/web" codex 0198aaaa-bbbb-cccc-dddd-eeeeffff0000 "--sandbox workspace-write"
   open block:12 before "$home/web" codex "" ""

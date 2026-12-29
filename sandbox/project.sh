@@ -115,6 +115,9 @@ case "$agent" in
     claude ${task:+-- "$task"}
     ;;
   jcode)
+    # Rex shows images, but jcode does not know that and draws blocks. With this it asks the terminal. Your own
+    # value stays. (jcode issue 3259. A tab opened later gets it from the login shell: remember.sh hook.)
+    export JCODE_MERMAID_PICKER_PROBE="${JCODE_MERMAID_PICKER_PROBE:-1}"
     helper=""
     if [ -n "${REX_BLOCK:-}" ]; then
       jcode_begin >/dev/null 2>&1 &

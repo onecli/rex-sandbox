@@ -5,7 +5,7 @@
 #   remember.sh save   note what each terminal has open. The watcher runs it at every round (20 seconds)
 #   remember.sh back   run by a new login shell (see hook): go to the folder its terminal was in, and open the
 #                      agent's conversation again. Any other program that ran is named, not started
-#   remember.sh hook   put that line into the login shell's profile, once
+#   remember.sh hook   put that line into the login shell's profile, once, and one that has jcode show images
 #   remember.sh keep <command...>   start this command again, from the folder you are in, each time the sandbox comes
 #                      back on another machine: a demo, a development server. It does not start it now
 #   remember.sh drop [command...]   take it off that list, or everything of this folder
@@ -187,6 +187,8 @@ EOF
   # The folder for the login shell that ran this.
   [ -z "${1:-}" ] || pwd >"$1"
   read -ra args <<<"$opts"
+  # Images in jcode (see hook). The profile of an older sandbox can have that line after the one that runs this.
+  export JCODE_MERMAID_PICKER_PROBE="${JCODE_MERMAID_PICKER_PROBE:-1}"
   case "$kind" in
     claude)
       if [[ $what =~ ^[A-Za-z0-9-]+$ ]] && ls "$HOME"/.claude/projects/*/"$what.jsonl" >/dev/null 2>&1; then again "Claude Code" claude --resume "$what"; else again "Claude Code" claude --continue; fi
@@ -222,6 +224,11 @@ hook() {
     grep -v 'project.sh --resume' "$f" >"$f.new" && cat "$f.new" >"$f"
     rm -f "$f.new"
   fi
+  # Rex shows images, but jcode does not know that and draws blocks. With this it asks the terminal. Your own
+  # value stays. (jcode issue 3259. The first tab of a project starts jcode itself: project.sh.)
+  # shellcheck disable=SC2016 # it is the profile that expands it
+  grep -q 'JCODE_MERMAID_PICKER_PROBE' "$f" 2>/dev/null ||
+    printf '\n%s\n' '[ "${TERM_PROGRAM:-}" != rex ] || export JCODE_MERMAID_PICKER_PROBE="${JCODE_MERMAID_PICKER_PROBE:-1}"' >>"$f"
   grep -q 'rex-sandbox/remember.sh' "$f" 2>/dev/null && return 0
   # shellcheck disable=SC2016 # it is the profile that expands it
   printf '\n%s\n' 'case $- in *i*) [ ! -s ~/.config/rex-sandbox/open ] || { rs=$(mktemp); bash ~/.config/rex-sandbox/remember.sh back "$rs"; [ ! -s "$rs" ] || cd "$(cat "$rs")"; rm -f "$rs"; unset rs; } ;; esac' >>"$f"
