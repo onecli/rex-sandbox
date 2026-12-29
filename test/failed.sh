@@ -79,12 +79,14 @@ cat >"$tmp/tab.py" <<'EOS'
 # typed piece by piece, a fifth of a second apart, the way a slow line brings it. The screen is read all the
 # while, so the command is never held up by what it draws. How long the command went on after the last key
 # goes to $FAKE/after, in seconds. Ends with 1 when keys are left or the command is not over in 40 s.
-import os, pty, re, select, sys, time, fcntl, struct, termios
+import os, pty, re, select, signal, sys, time, fcntl, struct, termios
 NAMES = {"enter": ["\r"], "ctrl-c": ["\x03"], "down": ["\x1b[B"], "f2": ["\x1bOQ"], "alt-down": ["\x1b\x1b[B"],
          "down-in-two": ["\x1b[", "B"], "f2-in-two": ["\x1bO", "Q"]}
 keys, seen, end, last = [k for k in sys.argv[1].split(",") if k], b"", time.time() + 40, time.time()
 pid, fd = pty.fork()
 if pid == 0:
+    # A test started with & ignores Ctrl-C, and so would the command.
+    signal.signal(signal.SIGINT, signal.SIG_DFL)
     os.execvp(sys.argv[2], sys.argv[2:])
 fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 120, 0, 0))
 

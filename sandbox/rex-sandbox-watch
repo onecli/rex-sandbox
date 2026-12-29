@@ -11,7 +11,8 @@
 # Fail safe: while busy it pushes the provider's own stop timer forward. If this script dies, the provider
 # stops the sandbox by that timer.
 #
-# The three calls to the sandbox provider are the functions self_id, self_stop and self_extend below.
+# The three calls to the sandbox provider, self_id, self_stop and self_extend, are in provider.sh, which came with the
+# first command (providers/<name>/inside.sh).
 IDLE_AFTER=${IDLE_AFTER:-900}
 CLOSE_AFTER=${CLOSE_AFTER:-600}
 TTL=${TTL:-1800}
@@ -26,11 +27,6 @@ mkdir -p "$S" "$C"
 LOG=$S/watch.log
 log() { echo "$(date -u +%H:%M:%S) $*" >>"$LOG"; }
 
-# Boat. Its sign-in inside a sandbox sees only that sandbox, so the first one listed is this one.
-self_id() { boat list --json 2>/dev/null | jq -r '(.sandboxes // [])[0].id // empty'; }
-self_stop() { boat stop "$ID" --json >/dev/null 2>&1; }
-self_extend() { boat extend "$ID" --ttl "$TTL" --json >/dev/null 2>&1; }
-
 # CPU used by the Rex server and every program in its terminals, in microseconds. Rex keeps each terminal in its
 # own cgroup under rex.service, so this leaves out system daemons, the provider's commands and this script.
 # What remember.sh started again after a sleep counts as it did in the terminal it came from.
@@ -41,7 +37,8 @@ cpu_usec() { cat "$CG"/rex.service/cpu.stat "$CG"/rex-sandbox-keep-*.service/cpu
 # has another id than the one the image was saved from.
 ID=""
 until [ -n "$ID" ]; do
-  ID=$(self_id)
+  [ ! -f "$C/provider.sh" ] || . "$C/provider.sh"
+  ID=$(self_id 2>/dev/null)
   [ -n "$ID" ] || sleep 5
 done
 
@@ -87,7 +84,7 @@ while sleep "$EVERY"; do
     prev_cpu=$(cpu_usec)
     last_tick=$now
     # Whatever stop timer the sandbox woke with, give it a full one now.
-    if self_extend; then
+    if self_extend "$ID" "$TTL"; then
       last_extend=$now
       log "stop timer pushed"
     else
@@ -110,7 +107,10 @@ while sleep "$EVERY"; do
 
   # Reasons that no terminal shows (sandbox/activity.sh). It arrives a moment after the sandbox is made.
   HOLD=""
-  [ "$(type -t hold)" = function ] || [ ! -f "$C/activity.sh" ] || . "$C/activity.sh"
+  if [ "$(type -t hold)" != function ] && [ -f "$C/activity.sh" ]; then
+    [ ! -f "$C/visits.sh" ] || . "$C/visits.sh"
+    . "$C/activity.sh"
+  fi
   [ "$(type -t hold)" != function ] || hold "$now" "$last_busy"
 
   n=$(sessions)
@@ -122,7 +122,7 @@ while sleep "$EVERY"; do
       bash -lc 'onecli disconnect --json' >/dev/null 2>&1 || log "could not end the OneCLI session from here"
       # A note for the next wake: this sandbox has no vault access any more and needs a new session.
       date -u +%Y-%m-%dT%H:%M:%SZ >"$C/vault-closed"
-      self_stop || log "the stop was refused"
+      self_stop "$ID" || log "the stop was refused"
       sleep 120
       continue
     fi
@@ -134,7 +134,7 @@ while sleep "$EVERY"; do
     [ -z "$why" ] || last_busy=$now
     why=${why:-$HOLD}
     if [ $((now - last_extend)) -ge "$EXTEND_EVERY" ]; then
-      if self_extend; then
+      if self_extend "$ID" "$TTL"; then
         last_extend=$now
         log "busy ($why), stop timer pushed"
       else
@@ -144,7 +144,7 @@ while sleep "$EVERY"; do
     fi
   elif [ $((now - last_busy)) -ge "$IDLE_AFTER" ]; then
     log "idle for $((now - last_busy))s: stopping"
-    self_stop || log "the stop was refused"
+    self_stop "$ID" || log "the stop was refused"
     sleep 120
   fi
 done

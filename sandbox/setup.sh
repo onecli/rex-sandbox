@@ -5,7 +5,7 @@
 # Everything on the way to a usable session runs side by side:
 #   OneCLI           the current release, one direct download, checked against its published checksum
 #   Rex              the current stable archive into ~/.local/bin, checked against its published checksum
-#   the sandbox's id asked from Boat with the sandbox's own sign-in, which the idle watcher needs
+#   the sandbox's id asked from the provider with the sandbox's own sign-in, which the idle watcher needs
 #   the system       the idle watcher, and two network settings: sshd's socket sends small packets at once,
 #                    and connections keep their speed after a quiet moment
 #   custom.sh        your own setup, when you have one. The session does not wait for it.
@@ -13,8 +13,6 @@
 # It ends by writing one of two files in ~/.config/rex-sandbox: setup-ok, or setup-failed with the reasons.
 # (The first command removed both, so one left in a saved image never passes for this run's answer.)
 # A sandbox made from a saved image may already have both tools. Then they are not downloaded again.
-# (Boat gives a sandbox made from an image a sign-in of its own only when the image was saved from a sandbox
-# that had one. An image saved from a `boat new --no-env` sandbox gives sandboxes with none. Seen live.)
 exec >/tmp/rex-sandbox-setup.log 2>&1
 now() { date +%s%3N; }
 C=$HOME/.config/rex-sandbox
@@ -157,13 +155,13 @@ TOOLS="$TOOLS $!"
 ) &
 TOOLS="$TOOLS $!"
 
-# The sandbox's own id, asked with the sandbox's own Boat sign-in. Without that sign-in the watcher could
-# never stop this sandbox, so the session is refused now instead of running up a bill later.
-# boat is told not to look for an update of itself first. In a new sandbox that made this call take 1.2
-# seconds where it takes 0.3, and it was then the last of the setup's jobs to end.
+# The sandbox's own id, asked with the sandbox's own sign-in at the provider (providers/<name>/inside.sh). Without
+# that sign-in the watcher could never stop this sandbox, so the session is refused now instead of running up a
+# bill later.
+. "$C/provider.sh"
 (
   for _ in 1 2 3 4; do
-    id=$(BOAT_NO_UPDATE=1 boat list --json 2>/dev/null | jq -r '(.sandboxes // [])[0].id // empty')
+    id=$(self_id)
     [ -n "$id" ] && break
     sleep 0.5
   done
@@ -177,7 +175,7 @@ wait $TOOLS
 WHY=""
 [ -f "$C/onecli-ready" ] || WHY="${WHY}OneCLI could not be downloaded or its checksum did not match. "
 [ -f "$C/rex-ready" ] || WHY="${WHY}Rex could not be downloaded, its checksum did not match, or its server did not install. "
-[ -s "$C/sandbox-id" ] || WHY="${WHY}the sandbox has no Boat sign-in of its own, so it could never stop itself when idle. If you start from an image, save that image from a sandbox made with: boat new --environment rex-sandbox. Otherwise turn the sign-in on for the Boat environment you use: boat env set <name> --boat-credentials true. "
+[ -s "$C/sandbox-id" ] || WHY="${WHY}${SELF_WHY:-the sandbox could not ask its provider for its own id, so it could never stop itself when idle.} "
 if [ -z "$WHY" ]; then
   echo "tools $(now)"
   touch "$C/setup-ok"

@@ -63,6 +63,9 @@ PROVIDER=${REX_SANDBOX_PROVIDER:-boat}
 # shellcheck source=../providers/boat.sh
 . "$ROOT/providers/$PROVIDER.sh" || { echo "rex-sandbox: no provider named $PROVIDER" >&2; exit 2; }
 
+# What the screens call the provider.
+PROVIDER_NAME=${PROVIDER_NAME:-$PROVIDER}
+
 # The mark before a session's name in the Rex app, so a session that runs in a sandbox is told from one on
 # this computer at a glance: the provider's own (PROVIDER_ICON), or REX_SANDBOX_ICON. Set and empty: none.
 # Only the Rex session carries it. The sandbox, its host and every rex-sandbox command keep the plain name.
@@ -435,14 +438,14 @@ cmd_projects() {
 
 # ---------------------------------------------------------------------------------------------------- new
 
-# One of the two sandbox scripts as it is sent: without its comment lines, which were two fifths of the
+# A script that runs in the sandbox, as it is sent: without its comment lines, which were two fifths of the
 # pack. The first command has to stay small. Over about 8.8 KB it took a quarter of a second longer to
 # reach a far sandbox, and with the comments it was at that line (measured; test/pack.sh holds the size).
 # A line that begins with # is left out, except the first line and the lines of a heredoc, which are
 # another file's words. Your own setup is never touched.
 lean() { # file
-  awk -v name="${1##*/}" '
-    NR == 1 { print; print "# Sent without its comment lines, to be small. The whole file: sandbox/" name " in rex-sandbox."; next }
+  awk -v name="${1#"$ROOT"/}" '
+    NR == 1 { print; print "# Sent without its comment lines, to be small. The whole file: " name " in rex-sandbox."; next }
     tag != "" { print; if ($0 == tag) tag = ""; next }
     /^[ \t]*#/ { next }
     { print }
@@ -450,16 +453,17 @@ lean() { # file
 }
 
 # What a new sandbox needs from this computer, packed into <dir>/pack for the first command: your SSH key,
-# the setup script, the watcher and its settings, the note for Rex's service, and your own setup when you
+# the setup script, the watcher and its settings, the provider's calls for the two (inside.sh), the note for Rex's service, and your own setup when you
 # have one. Files only, no folders, so unpacking never touches the permissions of a folder that is there.
 pack_files() { # dir
   local dir=$1 home=$1/home c=.config/rex-sandbox
-  local list=(.ssh/authorized_keys "$c/setup.sh" "$c/rex-sandbox-watch" "$c/watch.env"
+  local list=(.ssh/authorized_keys "$c/setup.sh" "$c/rex-sandbox-watch" "$c/provider.sh" "$c/watch.env"
     .config/systemd/user/rex.service.d/10-rex-sandbox-claim.conf)
   mkdir -p "$home/.ssh" "$home/$c" "$home/.config/systemd/user/rex.service.d" || return 1
   cp "$STATE/id_ed25519.pub" "$home/.ssh/authorized_keys" &&
     lean "$ROOT/sandbox/setup.sh" >"$home/$c/setup.sh" &&
     lean "$ROOT/sandbox/rex-sandbox-watch" >"$home/$c/rex-sandbox-watch" &&
+    lean "$ROOT/providers/$PROVIDER/inside.sh" >"$home/$c/provider.sh" &&
     chmod 755 "$home/$c/setup.sh" "$home/$c/rex-sandbox-watch" &&
     cp "$ROOT/sandbox/rex-claim.conf" "$home/.config/systemd/user/rex.service.d/10-rex-sandbox-claim.conf" || return 1
   printf 'IDLE_AFTER=%s\nCLOSE_AFTER=%s\nEVERY=20\nTTL=%s\n' \
@@ -629,15 +633,15 @@ tab_forward() {
 # scene in coarser pixels). Done: the sandbox's tab, open behind this one, comes forward, and this tab ends, so
 # Rex closes it. When it fails: say why, then Enter tries again with the same name and options, and Q, Ctrl-C or
 # ten minutes with no key close the session. Nothing is tried again without a key: each try counts against the
-# limits of the Boat plan.
+# limits of your plan at the provider.
 tab_view() { # name [options of new...]
   while tab_try "$@"; do tab_label "Starting $1"; done
   "$REX" kill "$TAB_SID" >/dev/null 2>&1
   exit 0
 }
 
-# Boat's billing page, when the reason for a failure names it.
-billing_url() { printf '%s' "$1" | grep -oE 'https://boat\.dev/[A-Za-z0-9/?=&%._-]*billing[A-Za-z0-9/?=&%._-]*' | head -1; }
+# The provider's billing page, when the reason for a failure names it.
+billing_url() { [ -z "${PROVIDER_BILLING:-}" ] || printf '%s' "$1" | grep -oE -- "$PROVIDER_BILLING" | head -1; }
 
 # The rest of a key that sends several characters, read after its first one, ESC: the down arrow is ESC [ B,
 # F2 is ESC O Q, and Alt puts one more ESC in front. Taken one by one, that B would open billing and that Q
@@ -669,7 +673,8 @@ tab_try() { # name [options of new...]
     # The door stops the work on Ctrl-C and when the tab closes. Bash runs a trap only after the door ends.
     trap ':' INT
     trap 'exit 129' HUP TERM
-    REX_SANDBOX_TAB_STATUS=$st REX_SANDBOX_TAB_VIEWER=$$ REX_SANDBOX_LOADER="${REX_SANDBOX_LOADER:-door}" perl "$ROOT/bin/rex-sandbox-door" "$name" "$dir" \
+    REX_SANDBOX_TAB_STATUS=$st REX_SANDBOX_TAB_VIEWER=$$ REX_SANDBOX_LOADER="${REX_SANDBOX_LOADER:-door}" \
+      REX_SANDBOX_PROVIDER_NAME=$PROVIDER_NAME REX_SANDBOX_PROVIDER_BILLING=${PROVIDER_BILLING:-} perl "$ROOT/bin/rex-sandbox-door" "$name" "$dir" \
       "$SELF" new "$name" "$@" --tab-of "$TAB_SID"
     rc=$?
     r=$(cat "$st" 2>/dev/null)
@@ -679,7 +684,7 @@ tab_try() { # name [options of new...]
     return
   fi
   printf '\033]0;Starting %s\007\033[H\033[2J\033[3J' "$name"
-  printf 'Starting %s: a sandbox at Boat, with your OneCLI vault.\n' "$name"
+  printf 'Starting %s: a sandbox at %s, with your OneCLI vault.\n' "$name" "$PROVIDER_NAME"
   printf 'This tab gives way to its terminal when it is ready. Ctrl-C stops it and removes what was made.\n\n'
   REX_SANDBOX_TAB_STATUS=$st REX_SANDBOX_TAB_VIEWER=$$ detached "$SELF" new "$name" "$@" --tab-of "$TAB_SID" \
     >"$log" 2>&1 </dev/null &
@@ -705,7 +710,7 @@ tab_try() { # name [options of new...]
     url=$(billing_url "$why")
     [ "$(uname -s)" = Darwin ] && opener=open
     command -v "$opener" >/dev/null 2>&1 || url=""
-    printf 'Enter: try again%s | Q: close' "${url:+ | B: open Boat billing}"
+    printf 'Enter: try again%s | Q: close' "${url:+ | B: open $PROVIDER_NAME billing}"
     while IFS= read -r -s -n 1 -t "$secs" key; do
       case "$key" in
         "") printf '\n'; return 0 ;;
@@ -846,7 +851,7 @@ cmd_new() {
     why=$(provider_check) || die "$why"
     die "the sandbox did not start: $(head -c 300 "$tmp/created.id.err" 2>/dev/null | tr '\n' ' ')"
   fi
-  step "Boat is making the sandbox ($id)"
+  step "$PROVIDER_NAME is making the sandbox ($id)"
 
   # 3. The first command: files in, setup started, keys out. It waits at the provider until the sandbox can
   # run it. Meanwhile the vault answers. When it refuses (a wrong vault, a vault not named), say so now.
@@ -952,18 +957,18 @@ cmd_list() {
 # The steps of a wake, for the notes in the sandbox's tabs (cmd_asleep), whoever wakes it: a line "<ms> <step>"
 # as each begins, in sessions/<name>.waking. "end" is for a wake that failed: the notes then ask again.
 WAKE_NAME=""
-wake_step() { # boat|vault|rex|end
+wake_step() { # start|vault|rex|end
   local f=$STATE/sessions/$WAKE_NAME.waking
   [ -n "$WAKE_NAME" ] || return 0
   case "$1" in
     end) rm -f "$f" ;;
-    boat) echo "$(now_ms) boat" >"$f" ;;
+    start) echo "$(now_ms) start" >"$f" ;;
     *) echo "$(now_ms) $1" >>"$f" ;;
   esac
 }
 
 # Bring the scripts that stay in a sandbox up to date: the watcher, activity.sh, which knows more reasons to stay
-# awake, and remember.sh, which notes what is open in the terminals and opens it again. Run after new and after every wake, beside what you wait for, so an older
+# awake, the provider's two (inside.sh and visits.sh), and remember.sh, which notes what is open in the terminals and opens it again. Run after new and after every wake, beside what you wait for, so an older
 # sandbox gets them too. They are not in the first command, which has to stay small (pack_files).
 cmd_refresh() { # name
   local dir pack
@@ -971,8 +976,10 @@ cmd_refresh() { # name
   dir=$(mktemp -d "${TMPDIR:-/tmp}/rex-sandbox.XXXXXX")
   # shellcheck disable=SC2064
   trap "rm -rf '$dir'" EXIT
-  lean "$ROOT/sandbox/remember.sh" >"$dir/remember.sh" && lean "$ROOT/sandbox/activity.sh" >"$dir/activity.sh" && lean "$ROOT/sandbox/rex-sandbox-watch" >"$dir/rex-sandbox-watch" || return 1
-  pack=$(cd "$dir" && COPYFILE_DISABLE=1 tar --format ustar -cf - remember.sh activity.sh rex-sandbox-watch | gzip -9 | base64 | tr -d '\n')
+  # Not every provider has links to count visits of. An empty file then takes the place of one that was there.
+  if [ -f "$ROOT/providers/$PROVIDER/visits.sh" ]; then lean "$ROOT/providers/$PROVIDER/visits.sh" >"$dir/visits.sh"; else : >"$dir/visits.sh"; fi
+  lean "$ROOT/providers/$PROVIDER/inside.sh" >"$dir/provider.sh" && lean "$ROOT/sandbox/remember.sh" >"$dir/remember.sh" && lean "$ROOT/sandbox/activity.sh" >"$dir/activity.sh" && lean "$ROOT/sandbox/rex-sandbox-watch" >"$dir/rex-sandbox-watch" || return 1
+  pack=$(cd "$dir" && COPYFILE_DISABLE=1 tar --format ustar -cf - remember.sh provider.sh visits.sh activity.sh rex-sandbox-watch | gzip -9 | base64 | tr -d '\n')
   # shellcheck disable=SC2016 # it is the sandbox that expands it
   provider_run "$(field "$1" id)" 60 'C=$HOME/.config/rex-sandbox; d=$(mktemp -d); W=/usr/local/bin/rex-sandbox-watch
 base64 -d | tar -xzf - -C $d || exit 1
@@ -981,7 +988,7 @@ bash $C/remember.sh hook
 # The setup of a new sandbox may still be putting the watcher there.
 for i in $(seq 100); do [ ! -f $C/setup-ok ] || break; sleep 0.2; done
 new=""
-cmp -s $d/activity.sh $C/activity.sh || { mv $d/activity.sh $C/activity.sh; new=1; }
+for f in provider.sh visits.sh activity.sh; do cmp -s $d/$f $C/$f || { mv $d/$f $C/$f; new=1; }; done
 [ -z "$new" ] && cmp -s $d/rex-sandbox-watch $W || { sudo -n install -m 755 $d/rex-sandbox-watch $W && sudo -n systemctl restart rex-sandbox-watch; }
 bash $C/remember.sh save
 rm -rf $d' "$pack"
@@ -999,7 +1006,7 @@ cmd_wake() {
   # shellcheck disable=SC2064
   trap "rm -rf '$tmp'; wake_step end" EXIT
   WAKE_NAME=$name
-  wake_step boat
+  wake_step start
   # One visit to the sandbox, every time, so that wake repairs a session whatever happened to it. After a
   # long sleep the sandbox is on another machine, with another address and another host key.
   # The visit is tried at once, beside the question where the sandbox is and beside the wake call itself. An
@@ -1240,7 +1247,7 @@ wake_view() { # name
     printf '\033[H\n\n   \033[1mWaking %s\033[0m  \033[2m%d s\033[0m\033[K\n\n' "$1" $(((now - starts[0]) / 1000))
     for k in 0 1 2; do
       case $k in
-        0) label="Boat starts the sandbox" hint="" ;;
+        0) label="$PROVIDER_NAME starts the sandbox" hint="" ;;
         1) label="The vault connects" ;;
         # Rex tries a host it lost again by a clock of its own. Nothing asked of it makes it try sooner.
         2) label="Rex reconnects your terminals" hint=" (up to 30 s)" ;;

@@ -10,7 +10,7 @@
 # When the sandbox's tab is open its screen grows into a terminal and this ends with 0, so the tab can give
 # way to the sandbox's. Anything else: the vault shuts and the sandbox comes down while the command removes
 # what it made, the screen says why, and it waits for a key: Enter ends this with 3 (try again), Q with 1 (close
-# the session), and B opens Boat's billing page when the reason names it. After ten minutes with no key it ends
+# the session), and B opens the provider's billing page when the reason names it. After ten minutes with no key it ends
 # with 1. Ctrl-C and closing the tab stop the command, which then removes what it made. Once the command is over,
 # Ctrl-C ends this with 1.
 #
@@ -24,6 +24,9 @@ use Time::HiRes qw(time);
 
 my ($NAME, $DIR, @CMD) = @ARGV;
 defined $DIR && @CMD or die "usage: rex-sandbox-door <name> <dir> <command...>\n";
+# What the provider is called, and the pattern of its billing page (providers/<name>.sh).
+my ($PROVIDER, $BILLING) = map { my $v = $ENV{"REX_SANDBOX_PROVIDER_$_"} // ''; utf8::decode($v); $v } qw(NAME BILLING);
+$PROVIDER = 'the provider' if $PROVIDER eq '';
 my ($LOG, $STATUS, $WHY) = ("$DIR/log", "$DIR/status", "$DIR/why");
 
 # ----------------------------------------------------------------------------------------------- the work
@@ -204,7 +207,7 @@ sub ptext {
 }
 
 # ----------------------------------------------------------------------------------------------- what the work says
-my @LABELS = ('Boat makes the sandbox', 'Rex and OneCLI go in', 'the vault connects', 'your Rex reaches it');
+my @LABELS = ("$PROVIDER makes the sandbox", 'Rex and OneCLI go in', 'the vault connects', 'your Rex reaches it');
 my (@done_at, @msgs, $sbid, $result, $window, $why, $end_t);
 my ($lpos, $lbuf) = (0, '');
 sub read_log {
@@ -227,10 +230,10 @@ sub read_log {
   }
 }
 sub slurp { open(my $f, '<', $_[0]) or return undef; local $/; my $s = <$f>; close $f; chomp $s if defined $s; $s }
-# Boat's billing page, when the reason names it and this computer has a way to open it.
+# The provider's billing page, when the reason names it and this computer has a way to open it.
 my $OPENER = $^O eq 'darwin' ? 'open' : 'xdg-open';
 my $can_open = grep { -x "$_/$OPENER" } split /:/, $ENV{PATH} // '';
-sub billing_url { $can_open && defined $why && $why =~ m{(https://boat\.dev/[\w/?=&%.-]*billing[\w/?=&%.-]*)}a ? $1 : undef }
+sub billing_url { $can_open && defined $why && $BILLING ne '' && $why =~ m{($BILLING)}a ? $1 : undef }
 sub open_url {
   my ($url) = @_;
   my $p = fork();
@@ -369,7 +372,7 @@ sub dino {
 }
 
 # ----------------------------------------------------------------------------------------------- the scene
-# Each step moves one thing. Boat makes the sandbox: it is built row by row on its cloud. Rex and OneCLI go
+# Each step moves one thing. The provider makes the sandbox: it is built row by row on its cloud. Rex and OneCLI go
 # in: a small dinosaur and the >> mark drop into it. The vault connects: the door swings open on the keys,
 # which stay inside, and a pipe carries sealed calls to the sandbox. Your Rex reaches it: the dinosaur runs
 # over to it. It waits on the left until then, and hops each time a step is done.
@@ -633,7 +636,7 @@ sub frame {
     text($col, $row, $NAME, $WHITE, $PANEL);
     $row += 2;
   }
-  my $sub = defined $sbid ? "$sbid at Boat, with your OneCLI vault" : 'a sandbox at Boat, with your OneCLI vault';
+  my $sub = defined $sbid ? "$sbid at $PROVIDER, with your OneCLI vault" : "a sandbox at $PROVIDER, with your OneCLI vault";
   $sub = substr($sub, 0, $w) if length $sub > $w;
   text($col, $row, $sub, $DIM2, $PANEL);
   $row += 2;

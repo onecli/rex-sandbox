@@ -24,16 +24,23 @@
 #   provider_delete_hint <id>                         print the provider's own command that deletes a sandbox
 #
 #   PROVIDER_ICON                                     optional: a mark put before a session's name in the Rex app
+#   PROVIDER_NAME                                     optional: what the screens call it. Without it: the file's name
+#   PROVIDER_BILLING                                  optional: a pattern (grep -E and perl) of the address of its
+#                                                     billing page, for the reasons that name it: B then opens it
 #
 # Nothing secret may go through provider_create or provider_run: Boat can keep what commands print.
 # $STATE (rex-sandbox's own folder) is there for a small note of the provider's own.
 #
-# The files in sandbox/ run inside the sandbox and call Boat too: the watcher stops its own sandbox with
-# `boat stop`. For that a sandbox needs Boat's own sign-in, which Boat limits to that one sandbox: it cannot
+# Two files in the folder of the same name, boat/, run inside the sandbox. inside.sh: how a sandbox finds its own
+# id, stops itself and moves its stop timer. visits.sh, optional: who uses a demo's link. For that a sandbox needs Boat's own sign-in, which Boat limits to that one sandbox: it cannot
 # see or touch your other sandboxes, your environments or your keys.
 
 # shellcheck disable=SC2034 # bin/rex-sandbox reads it
 PROVIDER_ICON='⛵'
+# shellcheck disable=SC2034
+PROVIDER_NAME=Boat
+# shellcheck disable=SC2034
+PROVIDER_BILLING='https://boat\.dev/[A-Za-z0-9/?=&%._-]*billing[A-Za-z0-9/?=&%._-]*'
 
 export BOAT_NO_UPDATE=1
 # The account inside a Boat sandbox.
