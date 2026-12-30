@@ -194,6 +194,13 @@ EOF
 $(jq -r '.[] | .name as $n | .tabs[] | select(.tty and .state) | [$n, .tty, .state, .say] | join("\u001f")' "$ST/board.json")
 EOF
   printf '%s' "$shown" | put_file "$ST/shown.json"
+
+  # The manager, when you have one, is told what is news (manager.sh).
+  if [ -e "$STATE/manager/on" ]; then
+    # shellcheck source=manager.sh
+    . "$ROOT/bin/manager.sh"
+    manager_round
+  fi
 }
 stage_tell() { # name tty state
   ssh -o BatchMode=yes -o ConnectTimeout=10 "$1.rex-sandbox" "timeout 2 printf '\\033]7501;state=$3\\033\\\\' >/dev/$2" </dev/null 2>/dev/null

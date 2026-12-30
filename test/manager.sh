@@ -1,0 +1,195 @@
+#!/bin/sh
+# The manager (bin/manager.sh, bin/manager.jq): what it is told and when, and what it may tell an agent. With a pretend
+# Rex and a board that is written here: no GitHub, no sandbox.
+#
+#   sh test/manager.sh
+here=$(cd "$(dirname "$0")/.." && pwd)
+command -v jq >/dev/null 2>&1 || { echo "FAIL: jq is missing"; exit 1; }
+fail() { printf 'FAIL (%s)\n  got  %s\n  want %s\n' "$1" "$2" "$3"; exit 1; }
+T=$(mktemp -d "${TMPDIR:-/tmp}/rex-sandbox-test.XXXXXX")
+trap 'rm -rf "$T"' EXIT
+export T
+mkdir -p "$T/bin" "$T/state/sessions" "$T/state/stages"
+cat >"$T/bin/rex" <<'EOF'
+#!/bin/bash
+# Its sessions are in $T/rex.json. What is sent, split or made lands in $T/calls.
+J=$T/rex.json
+said() { echo "$*" >>"$T/calls"; }
+[ "$1" != --autostart=false ] || shift
+case "$1" in
+  send) [ ! -f "$T/deaf" ] || exit 1; said "send $4 $6: $(printf '%s' "${!#}" | tr '\n' '|')"; exit 0 ;;
+  capture) printf 'the screen of %s\n' "$5"; exit 0 ;;
+  split)
+    said "split above $5: ${*: -3}"
+    jq --arg s "$3" '(.sessions[] | select(.session_id == $s) | .blocks) += [{block_id: "view", window_id: "wm"}]' "$J" >"$J.new" && mv "$J.new" "$J"
+    echo '{"block_id": "view"}'
+    exit 0
+    ;;
+esac
+[ "$1 $2" = "api call" ] || { echo "the pretend rex does not know: $*" >&2; exit 1; }
+m=$3 a=${4:-"{}"}
+case "$m" in
+  session.list) jq -c '{sessions: [.sessions[] | {session_id: .session_id, "label": .label}]}' "$J" ;;
+  session.list_blocks) jq -c --argjson a "$a" '.sessions[] | select(.session_id == $a.session_id) | {blocks: .blocks}' "$J" ;;
+  block.method) jq -c --argjson a "$a" '.status[$a.block_id] // {records: []}' "$J" ;;
+  session.create)
+    said "create $(printf '%s' "$a" | jq -r .label)"
+    jq --argjson a "$a" '.sessions += [{session_id: "sm", "label": $a.label, blocks: []}]' "$J" >"$J.new" && mv "$J.new" "$J"
+    echo '{"session_id": "sm"}'
+    ;;
+  session.new_window)
+    said "tab $(printf '%s' "$a" | jq -r '.window_label + ": " + (.layout.block.options.command | join(" ")) + " in " + (.layout.block.options.cwd | sub(".*/"; ""))')"
+    jq --argjson a "$a" '(.sessions[] | select(.session_id == $a.session_id) | .blocks) += [{block_id: "agent", window_id: "wm"}]' "$J" >"$J.new" && mv "$J.new" "$J"
+    echo '{"window_id": "wm", "block_ids": ["agent"]}'
+    ;;
+  *) echo "the pretend rex does not know: $m" >&2; exit 1 ;;
+esac
+EOF
+chmod +x "$T/bin/rex"
+
+# as <bash>: runs it in rex-sandbox as it is read.
+as() {
+  env HERE="$here" "PATH=$T/bin:$PATH" REX_SANDBOX_HOME="$T/state" REX_SANDBOX_REX="$T/bin/rex" bash -c '
+    . "$HERE/bin/rex-sandbox" || exit 1
+    . "$HERE/bin/stages.sh" || exit 1
+    . "$HERE/bin/manager.sh" || exit 1
+    SELF=/self
+    '"$1" >"$T/out" 2>"$T/err"
+}
+calls() { [ ! -f "$T/calls" ] || tr '\n' ',' <"$T/calls"; rm -f "$T/calls"; }
+is() { [ "$2" = "$3" ] || fail "$1" "$2" "$3"; echo "ok ($1)"; }
+has() { case "$2" in *"$3"*) echo "ok ($1)" ;; *) fail "$1" "$2" "$3" ;; esac; }
+M=$T/state/manager
+# board <jq that answers the list>: with tab(<window>; <stage>; <say>) and box(<name>; <session>; <tabs>)
+board() {
+  jq -cn 'def tab($w; $st; $say): {window: $w, tty: "pts/0", kind: "jcode", stage: $st, rank: 0, say: $say, state: "idle", under: ""};
+    def box($n; $s; $tabs): {name: $n, stage: $tabs[0].stage, rank: 0, tabs: $tabs, links: {}, session: $s, since: 0}; '"$1" >"$T/state/stages/board.json"
+}
+old() { perl -e 'utime time - 600, time - 600, @ARGV' "$1"; }
+cat >"$T/rex.json" <<'EOF'
+{"status": {}, "sessions": [
+  {"session_id": "sa", "label": "⛵ api", "blocks": [{"block_id": "ba", "window_id": "window:aaaa", "host": "h1"}]},
+  {"session_id": "sb", "label": "⛵ web", "blocks": [{"block_id": "b1", "window_id": "window:1111", "host": "h2"}, {"block_id": "b2", "window_id": "window:2222", "host": "h2"}]}]}
+EOF
+: >"$T/state/stages/on"
+
+# ---- what is news
+board '[box("api"; "sa"; [tab("window:aaaa"; "working"; "⏳ at work")]),
+        box("web"; "sb"; [tab("window:1111"; "needs"; "⚠️ #7 CI is red"), tab("window:2222"; "waiting"; "🕐 #8 draft")])]'
+as 'cmd_manager on --dry' || fail "on, dry" "$(cat "$T/err")" "it is on"
+is "it has an example of instructions to begin with" "$(head -1 "$M/instructions.md")" "Keep everything moving so I don't have to chase it."
+as 'manager_round'
+out=$(cat "$M/outbox")
+has "the first time: what it is" "$out" "You are the manager of your owner's sandboxes."
+has "what needs someone, with the tab's name where a sandbox has several agents" "$out" "[Board] web 1111: ⚠️ #7 CI is red"
+has "and your instructions, in full" "$out" "- If CI fails on a pull request"
+case "$out" in *"api"*"at work"* | *"#8 draft"*) fail "one at work or waiting is no news" "$out" "neither" ;; esac
+echo "ok (one at work, and one that waits, are no news)"
+
+rm -f "$M/outbox"
+as 'manager_round'
+is "nothing new, nothing told" "$(cat "$M/outbox" 2>/dev/null)" ""
+
+board '[box("api"; "sa"; [tab("window:aaaa"; "waiting"; "🕐 #5 draft")]),
+        box("web"; "sb"; [tab("window:1111"; "needs"; "⚠️ #7 CI is red"), tab("window:2222"; "waiting"; "🕐 #8 draft")])]'
+as 'manager_round'
+is "told a moment ago: it waits" "$(cat "$M/outbox" 2>/dev/null)" ""
+old "$M/woke"
+as 'manager_round'
+out=$(cat "$M/outbox")
+has "an agent that stopped with its work open" "$out" "[Board] api: stopped with its work open: 🕐 #5 draft"
+has "your instructions are not said again" "$out" "are as you last read them"
+case "$out" in *"You are the manager"* | *"#7"*) fail "what it knows is not told again" "$out" "only api" ;; esac
+echo "ok (what it was told is not told again)"
+
+rm -f "$M/outbox"
+board '[box("api"; "sa"; [tab("window:aaaa"; "waiting"; "🕐 #5 draft (asleep)")]),
+        box("web"; "sb"; [tab("window:1111"; "done"; "🏁 #7 merged"), tab("window:2222"; "waiting"; "🕐 #8 draft")])]'
+old "$M/woke"
+as 'manager_round'
+out=$(cat "$M/outbox")
+has "what is done" "$out" "[Board] web 1111: 🏁 #7 merged"
+case "$out" in *api*) fail "a sandbox that went to sleep is no news" "$out" "no api" ;; esac
+echo "ok (a sandbox that went to sleep is no news)"
+
+rm -f "$M/outbox"
+echo "Only tell me when CI is red." >"$M/instructions.md"
+as 'manager_round'
+out=$(cat "$M/outbox")
+has "your instructions changed: told at once, though it was told a moment ago" "$out" "Only tell me when CI is red."
+has "with no news of the board" "$out" "[Board] nothing new on the board"
+
+# ---- its tab
+as 'cmd_manager off; cmd_manager on' || fail "on" "$(cat "$T/err")" "it is on"
+is "a session of its own, the agent in the folder of its instructions, and those above it" "$(calls)" \
+  "create Manager,tab Manager: jcode in manager,split above agent: /self manager --show,"
+is "its role is beside its instructions, for an agent that reads such files" "$(cmp -s "$M/AGENTS.md" "$here/bin/manager-role.md" && cmp -s "$M/CLAUDE.md" "$M/AGENTS.md" && echo same)" same
+as 'cmd_manager on'
+is "on again: nothing is opened twice" "$(calls)" ""
+as 'manager_round'
+has "it is told in its terminal" "$(calls)" "send sm agent: You are the manager"
+board '[box("api"; "sa"; [tab("window:aaaa"; "needs"; "❓ Which database?")])]'
+old "$M/woke"
+jq '.status.agent = {records: [{app: "claude-code", state: "working"}]}' "$T/rex.json" >"$T/x" && mv "$T/x" "$T/rex.json"
+as 'manager_round'
+is "not while it answers" "$(calls)" ""
+jq '.status = {}' "$T/rex.json" >"$T/x" && mv "$T/x" "$T/rex.json"
+as 'manager_round'
+has "and then it is" "$(calls)" "send sm agent: [Board] api: ❓ Which database?"
+jq 'del(.sessions[] | select(.session_id == "sm"))' "$T/rex.json" >"$T/x" && mv "$T/x" "$T/rex.json"
+board '[box("api"; "sa"; [tab("window:aaaa"; "needs"; "⚠️ #5 CI is red")])]'
+old "$M/woke"
+as 'manager_round'
+is "its tab was closed: nothing is sent" "$(calls)" ""
+jq '.sessions += [{session_id: "mine", "label": "Manager", blocks: [{block_id: "chat", window_id: "wc"}]}]' "$T/rex.json" >"$T/x" && mv "$T/x" "$T/rex.json"
+as 'cmd_manager on'
+is "a Manager session of your own is taken as it is" "$(calls)" "split above chat: /self manager --show,"
+as 'manager_round'
+has "and what was not told is news still" "$(calls)" "[Board] api: ⚠️ #5 CI is red"
+
+# ---- tell and look
+board '[box("api"; "sa"; [tab("window:aaaa"; "needs"; "⚠️ #5 CI is red")]),
+        box("web"; "sb"; [tab("window:1111"; "working"; "⏳ at work"), tab("window:2222"; "needs"; "❓ Go on?")]),
+        box("old"; "sz"; [tab("window:zzzz"; "needs"; "❓ Which one? (asleep)")])]'
+as 'cmd_tell api "CI is red on #5: the test of names fails. Fix it."' || fail "tell" "$(cat "$T/err")" "told"
+is "tell: typed and sent to the agent's terminal" "$(calls)" "send sa ba: CI is red on #5: the test of names fails. Fix it.,"
+is "and written down" "$(jq -r '.name + " / " + .about' "$M/log.jsonl")" "api / ⚠️ #5 CI is red"
+as 'cmd_tell web "go on"'
+has "several agents: one is named" "$(cat "$T/err")" "web has several agents, name one: 1111 (⏳ at work), 2222 (❓ Go on?)"
+as 'cmd_tell web 2222 "Yes, go on."' || fail "tell a tab" "$(cat "$T/err")" "told"
+is "by the name of its tab" "$(calls)" "send sb b2: Yes, go on.,"
+as 'cmd_tell web 1111 "one more thing"'
+has "an agent at work is left alone" "$(cat "$T/err")" "is at work"
+as 'cmd_tell --queue web 1111 "one more thing"' || fail "tell --queue" "$(cat "$T/err")" "told"
+is "but for what cannot wait" "$(calls)" "send sb b1: one more thing,"
+as 'cmd_tell old "the first"'
+has "one that sleeps is not woken" "$(cat "$T/err")" "old is asleep"
+as 'cmd_tell nobody "hello"'
+has "one that is not there" "$(cat "$T/err")" "no sandbox named nobody"
+for t in "All green, merge it." "Run gh pr merge 5 --squash" "then force-push the branch" "Please merge #5 now" "cut a release"; do
+  as "cmd_tell api '$t'"
+  has "what is your own to do is not asked of an agent: $t" "$(cat "$T/err")" "your owner's to do"
+done
+is "and nothing of it was sent" "$(calls)" ""
+as 'cmd_tell api "Do not open a pull request yet, and say when it is ready to merge."' || fail "a word is not an order" "$(cat "$T/err")" "told"
+is "to speak of merging is not to ask for it" "$(calls | cut -c1-12)" "send sa ba: "
+as 'cmd_tell api "CI is still red, look again."' || fail "the third tell" "$(cat "$T/err")" "told"
+calls >/dev/null
+as 'cmd_tell api "And again."'
+has "the same thing three times, and it is still so: it is yours now" "$(cat "$T/err")" "was told three times"
+board '[box("api"; "sa"; [tab("window:aaaa"; "needs"; "❓ The test needs a key, which?")])]'
+as 'cmd_tell api "Use the one of the vault."' || fail "something else" "$(cat "$T/err")" "told"
+echo "ok (it says something else now: it can be told again)"
+: >"$T/deaf"
+as 'cmd_tell api "hello"'
+has "Rex did not take it: it says so, and nothing is written down" "$(cat "$T/err") $(grep -c hello "$M/log.jsonl")" "Rex could not send it to api 0"
+rm -f "$T/deaf"
+as 'cmd_look api' || fail "look" "$(cat "$T/err")" "the screen"
+is "look: the screen of the agent" "$(cat "$T/out")" "the screen of ba"
+as 'cmd_manager'
+has "what it did last" "$(cat "$T/out")" "told api: Use the one of the vault."
+
+# ---- off
+calls >/dev/null
+as 'cmd_manager off; manager_round'
+is "off: it is told nothing more, and your instructions are kept" "$(calls) $(cat "$M/instructions.md")" " Only tell me when CI is red."

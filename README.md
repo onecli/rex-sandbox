@@ -236,6 +236,46 @@ curl https://api.github.com/user     # answered with the GitHub key in your vaul
 onecli status                        # the session this sandbox holds
 ```
 
+### The board and the manager
+
+With many sandboxes at work, two things keep you from walking through them one by one. Both are off until you turn
+them on.
+
+```sh
+rex-sandbox stages on      # the board: every sandbox by where its work stands, the ones that need you first
+rex-sandbox manager on     # the manager: an agent in a tab of yours that keeps the work moving
+```
+
+The manager's tab has your instructions above and the agent below. The instructions are one file of plain words,
+`~/.config/rex-sandbox/manager/instructions.md`. Press `e` in the upper pane to change them, and the manager reads
+them at once. It begins with an example:
+
+```
+Keep everything moving so I don't have to chase it.
+
+- If CI fails on a pull request, tell the agent that works on it to look into it and fix it.
+- If an agent stopped and its work is not finished, tell it to go on.
+```
+
+The manager is not asked anything on a timer. After each look at the sandboxes, plain code compares the board with
+what the manager was last told, and it is told only what is news: an agent asks, CI turned red, an agent stopped with
+its work open, a pull request was merged. No change costs nothing.
+
+It acts with two commands, which you can use yourself:
+
+```sh
+rex-sandbox tell api "CI is red on #5: the test of names fails. Fix it."   # typed to that sandbox's agent, and sent
+rex-sandbox look api                                                       # the last screen of that agent
+```
+
+- An agent at work is left alone, and a sandbox that sleeps is not woken.
+- `tell` refuses to ask an agent to merge, release, delete or force-push, and refuses a fourth time about the same
+  thing. This guards against mistakes. It is not a wall: the manager runs on this computer, as you.
+- Every `tell` is written to `manager/log.jsonl`, and `rex-sandbox manager` shows the last ones.
+- `rex-sandbox manager on --dry` opens nothing and sends nothing. What the manager would be told is written to
+  `manager/outbox`, to see how often that is before you let it act.
+- A session named Manager that you have already is taken as it is, when it has one terminal.
+
 ## Sleeping and waking
 
 A small watcher runs inside each sandbox. It looks every 20 seconds.
