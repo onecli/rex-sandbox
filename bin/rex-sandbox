@@ -1534,6 +1534,11 @@ case "$cmd" in
   connect) cmd_connect "$@" ;;
   state) have_session "${1:-}" && provider_info "$(field "$1" id)" | cut -d' ' -f1 ;;
   tabs) cmd_tabs "$@" ;;
+  stages)
+    # shellcheck source=stages.sh
+    . "$ROOT/bin/stages.sh"
+    cmd_stages "$@"
+    ;;
   projects) cmd_projects "$@" ;;
   asleep) cmd_asleep "$@" ;;
   paste) cmd_paste "$@" ;;

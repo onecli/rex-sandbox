@@ -1,0 +1,90 @@
+#!/bin/sh
+# Stages: where the work of each sandbox stands, by the rules in bin/stages.jq. No Rex, no GitHub, no sandbox.
+#
+#   sh test/stages.sh
+here=$(cd "$(dirname "$0")/.." && pwd)
+command -v jq >/dev/null 2>&1 || { echo "FAIL: jq is missing"; exit 1; }
+fail() { printf 'FAIL (%s)\n  got  %s\n  want %s\n' "$1" "$2" "$3"; exit 1; }
+rules=$(cat "$here/bin/stages.jq") || exit 1
+# is <what> <jq that answers a string> <the string>
+is() {
+  got=$(jq -nr "$rules
+    def T(\$s; \$d): {block: \"\", tty: \"pts/1\", dir: \$d, kind: \"jcode\", sid: \$s};
+    def A(\$i; \$last; \$busy; \$p): {id: \$i, last: \$last, busy: \$busy, parent: \$p};
+    def P(\$n; \$d): {number: \$n, url: \"u\(\$n)\", state: \"OPEN\", draft: false, asked: 0, review: \"\", ci: \"green\", by: null, dir: \$d};
+    # A sandbox with a tab for each terminal, all made in the same second.
+    def B(\$terms; \$agents; \$prs): {name: \"x\", awake: true, prs: \$prs, status: {},
+      blocks: [\$terms | to_entries[] | {block_id: \"block:00000000\(.key + 1)000-1\", window_id: \"w\(.key + 1)\", host: \"h\"}],
+      seen: {agents: \$agents, repos: [], terms: [\$terms | to_entries[] | .value + {block: \"block:00000000\(.key + 1)0ff-2\"}]}};
+    def show: .stage + \": \" + ([.tabs[] | \"\(.window) \(.say)\"] | join(\" | \"));
+    $2" 2>&1)
+  [ "$got" = "$3" ] || fail "$1" "$got" "$3"
+  echo "ok ($1)"
+}
+
+# ---- several agents in one sandbox
+is "one asks and one works: the one that asks goes first" \
+  'B([T("a"; "/h"), T("b"; "/h")]; [A("a"; ""; true; null), A("b"; "Which database?"; false; null)]; []) | box | show' \
+  'needs: w2 ❓ Which database? | w1 ⏳ at work'
+is "what a helper asks is not for you, one at work is counted" \
+  'B([T("a"; "/h")]; [A("a"; ""; true; null), A("h"; "May I?"; false; "a"), A("g"; ""; true; "a")]; []) | box | show' \
+  'working: w1 ⏳ at work, 1 helper'
+is "an agent that waits for its helpers" \
+  'B([T("a"; "/h")]; [A("a"; "Started."; false; null), A("h"; ""; true; "a"), A("g"; ""; true; "a")]; []) | box | show' \
+  'working: w1 ⏳ 2 helpers at work'
+is "a helper is counted with the agent that started it" \
+  'B([T("a"; "/h"), T("b"; "/h")]; [A("a"; "Done."; false; null), A("b"; ""; true; null), A("h"; ""; true; "b")]; []) | box | show' \
+  'needs: w1 👀 finished, have a look | w2 ⏳ at work, 1 helper'
+is "a tab with a shell says nothing" \
+  'B([T("a"; "/h"), (T(""; "/h") | .kind = "")]; [A("a"; ""; true; null)]; []) | box | show' 'working: w1 ⏳ at work'
+
+# ---- what an answer leaves to you
+is "the last question of an answer, without what is before it" '"All done.\n\nThe tests pass. **Merge it?**" | question' 'Merge it?'
+is "a choice with no question mark" \
+  '"**Your choice**\n- **a.** PR state only. **My pick to start.**\n- **b.** a, plus working.\n- **c.** Leave it.\n\nIf you say **a**, I can write the task." | question' \
+  'pick a, b or c'
+is "a list of what was done is no choice" '"Done:\n1. Fixed the name\n2. Ran the tests\nAll green." | question | tostring' 'null'
+is "a question that was answered further down" '"Why did it fail?\na\nb\nc\nd\ne\nf\nIt is fixed." | question | tostring' 'null'
+
+# ---- pull requests
+is "a pull request goes to the tab in its folder, a broken one first" \
+  'B([T("a"; "/h/one"), T("b"; "/h/two")]; [A("a"; "ok"; false; null), A("b"; "ok"; false; null)]; [P(8; "/h/one"), (P(7; "/h/two") | .ci = "red")]) | box | show' \
+  'needs: w2 ⚠️ #7 CI is red | w1 ✅ #8 ready'
+is "a folder whose name begins the same is another one" \
+  'B([T("a"; "/h/one"), T("b"; "/h/one-two")]; [A("a"; "ok"; false; null), A("b"; "ok"; false; null)]; [P(9; "/h/one-two")]) | box | show' \
+  'needs: w1 👀 finished, have a look | w2 ✅ #9 ready'
+is "one in no agent's folder goes to the first" \
+  'B([T("a"; "/h/one"), T("b"; "/h/two")]; [A("a"; "ok"; false; null), A("b"; ""; true; null)]; [P(9; "/h/three")]) | box | show' \
+  'needs: w1 ✅ #9 ready | w2 ⏳ at work'
+is "one that is not ready is named, not dropped, and so is who pushed" \
+  'B([T("a"; "/h")]; [A("a"; "ok"; false; null)]; [P(5; "/h"), (P(6; "/h") | .ci = "running" | .by = "guy")]) | box | show' \
+  'needs: w1 ✅ #5 ready, #6 CI running (guy pushed)'
+is "none is ready" \
+  'B([T("a"; "/h")]; [A("a"; "ok"; false; null)]; [(P(5; "/h") | .draft = true), (P(6; "/h") | .asked = 1)]) | box | show' \
+  'waiting: w1 🕐 #5 draft, #6 in review'
+is "merged counts before closed" \
+  'B([T("a"; "/h")]; [A("a"; "ok"; false; null)]; [(P(9; "/h") | .state = "CLOSED"), (P(8; "/h") | .state = "MERGED")]) | box | show' 'done: w1 🏁 #8 merged'
+gh='[{number: 5, url: "u", state: "OPEN", isDraft: false, reviewRequests: [], reviewDecision: "", statusCheckRollup: [{conclusion: "SUCCESS"}, {conclusion: "", status: "IN_PROGRESS"}],
+  commits: [{authors: [{login: "me"}]}, {authors: [{login: "guy"}]}]}]'
+is "what gh answers: a check that still runs, and a push that was not yours" "$gh | pulls(\"me\"; \"o/r\"; \"b\"; \"/h\") | .[0] | \"\\(.ci) \\(.by)\"" 'running guy'
+is "your own push is not news" "$gh | pulls(\"guy\"; \"o/r\"; \"b\"; \"/h\") | .[0].by | tostring" 'null'
+
+# ---- agents that tell Rex themselves
+claude='B([(T(""; "/h") | .kind = "claude")]; []; [])'
+is "Claude Code asks" \
+  "$claude | .status = {\"block:000000001000-1\": {records: [{app: \"claude-code\", state: \"blocked\", kind: \"question\", msg: \"answer: Which one? (Postgres · SQLite)\"}]}} | box | show" \
+  'needs: w1 ❓ Which one? (Postgres · SQLite)'
+is "Claude Code works, and nothing is written over what it says" \
+  "$claude | .status = {\"block:000000001000-1\": {records: [{app: \"claude-code\", state: \"working\"}]}} | box | show + \" \" + (.tabs[0].tty | tostring)" \
+  'working: w1 ⏳ at work null'
+is "Claude Code wants a permission" '{records: [{app: "claude-code", state: "blocked", kind: "permission"}]} | told.asks' 'may it go on?'
+is "what this wrote for jcode is not an agent's own word" '{records: [{app: "jcode", state: "idle"}]} | told | tostring' 'null'
+
+# ---- tabs, sleep, and a row that was closed
+is "a terminal of an older session is left out" \
+  'match_tabs([{block_id: "block:01a2c676-0e31-7b0a", window_id: "w"}]; [{block: "block:01a2c21f-00a5-78af", sid: "old"}, {block: "block:01a2c676-0f7b-751f", sid: "now"}]) | map(.sid) | join(" ")' 'now'
+is "asleep: what was seen last, its agent not at work, and nothing written to it" \
+  'B([T("a"; "/h")]; [A("a"; "Which one?"; true; null)]; []) | (box | .seen) as $s | .awake = false | .seen = $s | .blocks = [{block_id: "block:n", window_id: "w1"}] | box | show + " " + (.tabs[0].state | tostring)' \
+  'needs: w1 ❓ Which one? (asleep) null'
+is "asleep and never seen awake" '{name: "x", awake: false, blocks: [{block_id: "n", window_id: "w1"}], seen: null, prs: []} | box | show' 'unknown: w1 not looked at yet (asleep)'
+is "its row was closed" 'B([]; [A("a"; "ok"; false; null)]; [P(5; "/h")]) | box | show' 'needs: null ✅ #5 ready (no tab open)'
