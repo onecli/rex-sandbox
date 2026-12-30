@@ -113,7 +113,7 @@ EOF
 # What the helper runs. $ST/shown.json is what this changed, and so what "off" puts back:
 #   {order: [session], heads: {<stage>|board: session}, tabs: {"<session> <window>": {was, set}}, told: {"<name> <tty>": text}}
 stage_round() {
-  local shown now line sid win say key was set cur stage id want have used="" name tty state
+  local shown now sid win say key was set cur stage id want have used="" name tty state
   stage_all || return 1
   shown=$(cat "$ST/shown.json" 2>/dev/null)
   now=$(api session.list) || return 1
@@ -233,7 +233,7 @@ EOF
 # The board's last line: how old it is, by when it was last written, and when it is looked at next. By what is on disk, so
 # that it is true also when no round comes any more.
 stage_fresh() { # now
-  local age left then
+  local age left next
   [ -f "$ST/board.json" ] || { echo "Nothing was looked at yet"; return; }
   age=$(($1 - $(file_time "$ST/board.json")))
   [ "$age" -ge 0 ] || age=0
@@ -242,10 +242,10 @@ stage_fresh() { # now
     return
   fi
   left=$(($(file_time "$ST/began") + STAGE_EVERY - $1))
-  if [ -e "$ST/lock" ]; then then="checking now"
-  elif [ "$left" -gt 0 ]; then then="next check in about ${left}s"
-  else then="next check is due"; fi
-  echo "Updated ${age}s ago · $then · press r to check now"
+  if [ -e "$ST/lock" ]; then next="checking now"
+  elif [ "$left" -gt 0 ]; then next="next check in about ${left}s"
+  else next="next check is due"; fi
+  echo "Updated ${age}s ago · $next · press r to check now"
 }
 
 # The table, drawn again when it changes. Its last line alone is drawn every second, so that nothing flickers.
@@ -264,9 +264,7 @@ stage_board() {
       drawn=$is
       text=$(jq -r .text <<<"$got")
       urls=$(jq -r '.urls[]' <<<"$got")
-      [ -z "$urls" ] || text="$text
-
-  "$'\033[2mPress a number to open that pull request in your browser\033[0m'
+      [ -z "$urls" ] || text=$text$'\n\n  \033[2mPress a number to open that pull request in your browser\033[0m'
       if [ "$text $size" != "$shown" ]; then
         printf '\033]0;Board\007\033[?25l\033[H\033[2J\033[3J%s' "$text"
         shown="$text $size"
