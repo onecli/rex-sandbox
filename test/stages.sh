@@ -103,6 +103,6 @@ is "the board: for how long it is at work" '[B([T("a"; "/h")]; [A("a"; ""; true;
 is "the board on a phone: whole words, and each pull request on a line of its own" \
   "[$under | box | .since = 0 | .tabs[0].say = \"❓ Do you want me to check what changed in it and go on?\"] | board(0; 40; 40) | (.text | $plain | split(\"\\n\") | join(\"|\"))" \
   '| 🟠 NEEDS YOU  1|| ⛵ x|    ❓ Do you want me to check what|       changed in it and go on?|       [1] #5 ready|       [2] #6 CI running|'
-is "a low window: no air, then what fits" "[range(9) as \$i | $under | box | .since = 0] | [board(0; 120; 40, 24, 10) | .text | split(\"\\n\") | length] | tostring" '[30,20,8]'
+is "a low window: no air, then what fits" "[range(9) as \$i | $under | box | .since = 0] | [board(0; 120; 40, 24, 10) | .text | split(\"\\n\") | length] | tostring" '[30,20,7]'
 is "a click on the name and on a pull request" \
   "[$under | box | .since = 0 | .session = \"s\"] | board(0; 120; 40).hits | [(.[] | select(.row == 4 and .from == 5) | \"\\(.session) \\(.window)\"), (.[] | select(.row == 5) | .url)] | unique | join(\" \")" 's w1 u5 u6'

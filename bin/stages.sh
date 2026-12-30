@@ -254,6 +254,9 @@ stage_go() { # session window
   local client args
   client=$(api_s session.list_blocks "$(jq -r '.heads.board // empty' "$ST/shown.json" 2>/dev/null)" |
     jq -r --arg b "${REX_BLOCK:-}" '[.blocks[]? | select($b == "" or .block_id == $b) | .owner // empty][0] // empty')
+  # Nobody has it yet: the only app there is.
+  [ -n "$client" ] || client=$("$REX" --autostart=false client ls --json 2>/dev/null |
+    jq -r '[.clients[]? | select(.kind == "app") | (.client_id // .id)] | if length == 1 then .[0] else empty end' 2>/dev/null)
   args="session_id=$1"
   [ -z "$2" ] || args="$args window_id=$2"
   # shellcheck disable=SC2086 # the arguments, a word each
@@ -281,7 +284,7 @@ stage_mouse() {
 
 # The table, drawn again when it changes. Its last line alone is drawn every second, so that nothing flickers.
 stage_board() {
-  local now size rows cols drawn="" is got='{}' text="" shown="" lines=0 fresh key urls="" t0 quick=0 narrow="" said to
+  local now size rows cols drawn="" is got='{}' text="" shown="" lines=0 fresh key urls="" t0 quick=0 narrow="" edge said to
   # The terminal says where it is clicked (1000), in numbers of any size (1006).
   trap 'printf "\033[?1000l\033[?1006l\033[?25h"' EXIT
   rm -f "$ST/said"
@@ -292,7 +295,8 @@ stage_board() {
     rows=${size% *} cols=${size#* }
     [ "${cols:-0}" -gt 0 ] 2>/dev/null || { rows=40 cols=100; }
     narrow=""
-    [ "$cols" -ge 90 ] || narrow=1
+    edge="  "
+    [ "$cols" -ge 90 ] || { narrow=1 edge=" "; }
     # By the minute too, for "at work, 12 min".
     is="$(file_time "$ST/board.json") $size $((now / 60))"
     if [ "$is" != "$drawn" ] && got=$(jq -c --argjson now "$now" --argjson c "$cols" --argjson r "$((rows - 2))" "$(rules) board(\$now; \$c; \$r)" "$ST/board.json" 2>/dev/null) && [ -n "$got" ]; then
@@ -303,10 +307,11 @@ stage_board() {
         printf '\033]0;Board\007\033[?1000h\033[?1006h\033[?25l\033[H\033[2J\033[3J%s' "$text"
         shown="$text $size"
         lines=$(printf '%s\n' "$text" | wc -l)
-        lines=$((lines + 1))
+        # (The air at the end of the table went with the command substitution.)
+        lines=$((lines + 2))
         [ "$lines" -lt "$rows" ] || lines=$((rows - 1))
-        if [ -n "$narrow" ]; then to="Tap a name to open it, a number for its PR"; else to="Click a name to open its tab · click a pull request, or press its number, to open it in your browser"; fi
-        printf '\033[?7l\033[%d;1H\033[2K  \033[2m%s\033[0m\033[?7h' "$lines" "$to"
+        if [ -n "$narrow" ]; then to="Name: opens its tab. Number: its pull request"; else to="Click a name to open its tab · click a pull request, or press its number, to open it in your browser"; fi
+        printf '\033[?7l\033[%d;1H\033[2K%s\033[2m%s\033[0m\033[?7h' "$lines" "$edge" "$to"
       fi
     fi
     fresh=$(stage_fresh "$now" "$narrow")
@@ -317,7 +322,7 @@ stage_board() {
     fi
     case "$fresh" in ⚠*) key=33 ;; *) key=2 ;; esac
     # (No automatic wrap while it is written: a narrow window cuts it.)
-    printf '\033[?7l\033[%d;1H\033[2K  \033[%sm%s\033[0m\033[?7h' "$((lines + 1))" "$key" "$fresh"
+    printf '\033[?7l\033[%d;1H\033[2K%s\033[%sm%s\033[0m\033[?7h' "$((lines + 1))" "$edge" "$key" "$fresh"
     key=""
     # No key in a second, or no terminal any more? A Mac's bash 3.2 answers 1 to both, but the second one at once.
     t0=$SECONDS
