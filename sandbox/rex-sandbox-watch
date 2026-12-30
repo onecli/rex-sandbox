@@ -2,7 +2,8 @@
 # rex-sandbox-watch: runs inside a session's sandbox as a systemd service, with a clean environment (no vault proxy).
 # It decides when the sandbox is idle and stops it. It never needs your computer.
 #
-#   busy    a terminal had input or output recently, or the Rex session used real CPU
+#   busy    a terminal had input or output in the round, an agent is at work, or the Rex session used real CPU.
+#           What jcode draws on its screen does not count: its own records say whether it works (sandbox/activity.sh)
 #   held    a silent command in a terminal, or somebody uses a demo's link, for a while (sandbox/activity.sh)
 #   idle    none of these for IDLE_AFTER seconds                   -> stop this sandbox
 #   closed  no Rex session with a tab for CLOSE_AFTER seconds      -> end the OneCLI session, then stop
@@ -42,7 +43,8 @@ until [ -n "$ID" ]; do
   [ -n "$ID" ] || sleep 5
 done
 
-# Newest input or output on any pseudo terminal, as a Unix time.
+# Newest input or output on any pseudo terminal, as a Unix time. For the first rounds of a new sandbox, before
+# activity.sh is here to look closer.
 pty_last() {
   local newest=0 t v p
   for p in /dev/pts/[0-9]*; do
@@ -74,7 +76,12 @@ no_session_since=0
 prev_cpu=$(cpu_usec)
 log "start sandbox=$ID idle_after=$IDLE_AFTER close_after=$CLOSE_AFTER ttl=$TTL"
 
-while sleep "$EVERY"; do
+# A round. With activity.sh here, every second of it is a look at the terminals.
+round() {
+  if [ "$(type -t look_at_terminals)" = function ]; then look_at_terminals "$EVERY"; else sleep "$EVERY"; fi
+}
+
+while round; do
   now=$(date +%s)
   # A long gap between two rounds means the sandbox slept. Start counting again.
   if [ $((now - last_tick)) -gt $((EVERY * 3)) ]; then
@@ -99,18 +106,21 @@ while sleep "$EVERY"; do
   [ "$pct" -lt 0 ] && pct=0
   prev_cpu=$cpu
   last_tick=$now
-  pty=$(pty_last)
-  why=""
-  [ $((now - pty)) -lt $((EVERY * 2)) ] && why="terminal"
-  [ "$pct" -ge "$CPU_PCT" ] && why="${why:+$why+}cpu${pct}"
-  [ -e "$S/keep-awake" ] && [ "$(cat "$S/keep-awake")" -gt "$now" ] && why="${why:+$why+}keep-awake"
-
-  # Reasons that no terminal shows (sandbox/activity.sh). It arrives a moment after the sandbox is made.
-  HOLD=""
+  # What counts besides the CPU (sandbox/activity.sh). It arrives a moment after the sandbox is made.
   if [ "$(type -t hold)" != function ] && [ -f "$C/activity.sh" ]; then
     [ ! -f "$C/visits.sh" ] || . "$C/visits.sh"
     . "$C/activity.sh"
   fi
+  why=""
+  if [ "$(type -t at_work)" = function ]; then
+    at_work "$EVERY" "$now" && why=$BUSY_WHY
+  else
+    [ $((now - $(pty_last))) -lt $((EVERY * 2)) ] && why="terminal"
+  fi
+  [ "$pct" -ge "$CPU_PCT" ] && why="${why:+$why+}cpu${pct}"
+  [ -e "$S/keep-awake" ] && [ "$(cat "$S/keep-awake")" -gt "$now" ] && why="${why:+$why+}keep-awake"
+
+  HOLD=""
   [ "$(type -t hold)" != function ] || hold "$now" "$last_busy"
 
   n=$(sessions)
