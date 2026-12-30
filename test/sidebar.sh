@@ -268,3 +268,16 @@ change '(.sessions[] | select(.label == "Sandboxes")) |= (.windows += [{window_i
 as 'cmd_stages off'
 has "a tab beside the board" 'Sandboxes [mine too]'
 echo "ok (a tab that you opened beside the board stays when the board goes)"
+
+# Off and on again beside the manager: one session Sandboxes, not two.
+change '.sessions |= (map(select(.label != "Sandboxes")) + [{session_id: "sm", "label": "Sandboxes", windows: [{window_id: "wm", "label": "Manager"}], blocks: [{block_id: "agent", window_id: "wm", "label": "Manager"}]}])'
+mkdir -p "$T/state/manager"
+echo "sm agent " >"$T/state/manager/tab"
+for i in 1 2; do
+  as 'cmd_stages on'
+  got=$(jq -r '[.sessions[] | select(.label == "Sandboxes") | [.windows[].label] | join("; ")] | join(" / ")' "$T/rex.json")
+  [ "$got" = "Board; Manager" ] || fail "on beside the manager, time $i" "$got $(cat "$T/err")" "Board; Manager"
+  as 'cmd_stages off'
+  has "off beside the manager, time $i" 'Sandboxes [Manager]'
+done
+echo "ok (off and on again beside the manager: the board goes back to it)"

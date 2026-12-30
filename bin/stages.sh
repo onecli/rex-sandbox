@@ -163,7 +163,11 @@ EOF
     used="$used $stage"
     id=$(jq -r --arg k "$stage" '.heads[$k] // empty' <<<"$shown")
     if [ -z "$id" ] || ! jq -e --arg s "$id" 'any(.sessions[]; .session_id == $s)' <<<"$now" >/dev/null; then
-      id=$(api session.create "$(jq -cn --arg l "$([ "$stage" = board ] && echo Sandboxes || stage_head "$stage")" '{label: $l}')" | jq -r '.session_id // empty')
+      id=""
+      # The manager stays in Sandboxes when the stages are turned off. The board goes back to it there.
+      [ "$stage" != board ] || [ ! -s "$STATE/manager/tab" ] ||
+        id=$(jq -r --arg s "$(cut -d' ' -f1 "$STATE/manager/tab")" '[.sessions[] | select(.session_id == $s and .label == "Sandboxes") | .session_id][0] // empty' <<<"$now")
+      [ -n "$id" ] || id=$(api session.create "$(jq -cn --arg l "$([ "$stage" = board ] && echo Sandboxes || stage_head "$stage")" '{label: $l}')" | jq -r '.session_id // empty')
       [ -n "$id" ] || continue
       shown=$(jq -c --arg k "$stage" --arg s "$id" '.heads[$k] = $s' <<<"$shown")
     fi
