@@ -19,6 +19,8 @@
 MG=$STATE/manager
 MANAGER_EVERY=60
 manager_rules() { rules; cat "$ROOT/bin/manager.jq"; }
+# What the manager is, and which rex-sandbox is its own: an agent's shell may find an older one first.
+manager_role() { cat "$ROOT/bin/manager-role.md" && printf '\nThe rex-sandbox to use is this one, by its full path: %s\n' "$SELF"; }
 manager_alive() { # session block
   # (Not jq -e: with no answer at all, jq 1.6 says yes.)
   [ "$(api_s session.list_blocks "$1" | jq --arg b "$2" 'any(.blocks[]?; .block_id == $b)' 2>/dev/null)" = true ]
@@ -82,7 +84,7 @@ manager_round() {
   [ -n "$seen" ] || seen='{}'
   news=$(jq -c --argjson seen "$seen" "$(manager_rules) news(\$seen)" "$ST/board.json") || return 1
   [ ! -f "$MG/instructions.md" ] || sum=$(cksum <"$MG/instructions.md")
-  [ -f "$MG/sum" ] || role=$(cat "$ROOT/bin/manager-role.md")
+  [ -f "$MG/sum" ] || role=$(manager_role)
   [ "$sum" = "$(cat "$MG/sum" 2>/dev/null)" ] && [ -f "$MG/sum" ] || changed=true
   if [ "$news" = '[]' ] && [ "$changed" = false ]; then
     jq -c "$(manager_rules) seen" "$ST/board.json" | put_file "$MG/seen.json"
@@ -178,7 +180,7 @@ Keep everything moving so I don't have to chase it.
 - If an agent asks something you can answer from the board or the code, answer it. Leave the rest to me.
 - When a pull request is ready for me, say so in one line.
 EOF
-      cp "$ROOT/bin/manager-role.md" "$MG/AGENTS.md" && cp "$ROOT/bin/manager-role.md" "$MG/CLAUDE.md"
+      manager_role >"$MG/AGENTS.md" && cp "$MG/AGENTS.md" "$MG/CLAUDE.md"
       # From the start: it is told what it is, and all of the board that needs someone.
       rm -f "$MG/sum" "$MG/seen.json" "$MG/dry"
       : >"$MG/on"

@@ -113,6 +113,20 @@ case "$out" in *api*) fail "a sandbox that went to sleep is no news" "$out" "no 
 echo "ok (a sandbox that went to sleep is no news)"
 
 rm -f "$M/outbox"
+board '[box("api"; "sa"; [tab("window:aaaa"; "needs"; "❓ Go on?") | .under = "#5 CI running"])]'
+old "$M/woke"
+as 'manager_round'
+has "a question, with its pull requests under it" "$(cat "$M/outbox")" "[Board] api: ❓ Go on? · #5 CI running"
+rm -f "$M/outbox"
+board '[box("api"; "sa"; [tab("window:aaaa"; "needs"; "❓ Go on?") | .under = "#5 ready"])]'
+old "$M/woke"
+as 'manager_round'
+is "CI that ran and is green, under the same question, is no news" "$(cat "$M/outbox" 2>/dev/null)" ""
+board '[box("api"; "sa"; [tab("window:aaaa"; "needs"; "❓ Go on?") | .under = "#5 CI is red"])]'
+as 'manager_round'
+has "CI that turned red under it is" "$(cat "$M/outbox")" "[Board] api: ❓ Go on? · #5 CI is red"
+
+rm -f "$M/outbox"
 echo "Only tell me when CI is red." >"$M/instructions.md"
 as 'manager_round'
 out=$(cat "$M/outbox")
@@ -123,7 +137,8 @@ has "with no news of the board" "$out" "[Board] nothing new on the board"
 as 'cmd_manager off; cmd_manager on' || fail "on" "$(cat "$T/err")" "it is on"
 is "a session of its own, the agent in the folder of its instructions, and those above it" "$(calls)" \
   "create Manager,tab Manager: manager $here/bin jcode in manager,split above agent: /self manager --show,"
-is "its role is beside its instructions, for an agent that reads such files" "$(cmp -s "$M/AGENTS.md" "$here/bin/manager-role.md" && cmp -s "$M/CLAUDE.md" "$M/AGENTS.md" && echo same)" same
+is "its role is beside its instructions, for an agent that reads such files, and names the rex-sandbox that is its own" \
+  "$(head -1 "$M/AGENTS.md" | cut -c1-19) / $(tail -1 "$M/CLAUDE.md")" "You are the manager / The rex-sandbox to use is this one, by its full path: /self"
 as 'cmd_manager on'
 is "on again: nothing is opened twice" "$(calls)" ""
 as 'manager_round'

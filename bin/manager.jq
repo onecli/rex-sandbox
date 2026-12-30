@@ -11,14 +11,17 @@ def facts:
   [.[] | .name as $n | (.tabs | map(select(.kind)) | length) as $k | .tabs[] | select(.window)
     | {key: "\($n) \(.window)", name: $n, tab: (.window | short), alone: ($k < 2), stage,
        asleep: (.say | test(" \\(asleep\\)$")),
-       text: ((.say | clean) + (if (.under // "") != "" then " · " + .under else "" end))}];
-def seen: [facts[] | {key, value: {text, stage}}] | from_entries;
+       text: ((.say | clean) + (if (.under // "") != "" then " · " + .under else "" end)),
+       # What makes it news: what the tab says, and of the line under it only what is someone's to act on. CI that runs
+       # and then is green again, under a question that stands, is the same question.
+       mark: ((.say | clean) + " " + ([(.under // "") | match("#[0-9]+ (CI is red|changes asked|approved)"; "g") | .string] | join(" ")))}];
+def seen: [facts[] | {key, value: {text: .mark, stage}}] | from_entries;
 
 # What changed since $seen and is the manager's to know: all that needs someone, all that is done, and an agent that
 # stopped with its work still open. One that goes to sleep or wakes says nothing new. One at work is left alone.
 def news($seen):
   [facts[] | . as $f | $seen[$f.key] as $o
-    | select(($o.text // "") != $f.text)
+    | select(($o.text // "") != $f.mark)
     | select($f.stage == "needs" or $f.stage == "done" or ($f.stage == "waiting" and $o.stage == "working"))
     | if $f.stage == "waiting" then .text = "stopped with its work open: " + .text else . end];
 
