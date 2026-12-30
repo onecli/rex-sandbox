@@ -230,6 +230,15 @@ as 'cmd_stages off' || fail "off, with a round under way" "$(cat "$T/err")" "exi
 sees "off, with a round under way" "$before"
 echo "ok (turned off while a round is under way: it waits for it, and nothing comes back)"
 
+# A round was killed a moment ago. Its lock is old enough to take over only in the third minute, as on Linux, by a clock
+# of our own: each "sleep" is a second.
+as 'cmd_stages on'
+: >"$D/lock"
+as 'n=0; sleep() { n=$((n + 1)); [ "$n" -lt 180 ] || touch -t 202001010000 "$ST/lock"; }; cmd_stages off' ||
+  fail "off, after a round that was killed" "$(cat "$T/err")" "exit 0"
+sees "off, after a round that was killed" "$before"
+echo "ok (turned off right after a round was killed: it waits until that lock is old)"
+
 # A tab of yours beside the board.
 as 'cmd_stages on'
 change '(.sessions[] | select(.label == "Board")) |= (.windows += [{window_id: "wy", "label": "mine too"}] | .blocks += [{block_id: "by", window_id: "wy", "label": "shell"}])'
