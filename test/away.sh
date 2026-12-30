@@ -116,7 +116,8 @@ got=$(remember away)
 [ "$got" = "away 0" ] && grep -q '^away:block:2000-m1' "$note" || fail "no terminal" "$got $(lines)"
 echo "ok (asked about no terminal, it keeps what it has)"
 
-# Noting a terminal reads /proc, so on Linux only (CI runs both).
+# Noting a terminal reads /proc, so on Linux only (CI runs both). The names here come after any that Rex gives, so
+# that a terminal of yours, should this run in one, is never taken for one of the session's.
 if [ -r /proc/self/environ ] && command -v script >/dev/null 2>&1; then
   cat >"$tmp/bin/claude" <<'EOF'
 #!/bin/sh
@@ -126,24 +127,25 @@ sleep 30
 EOF
   rm -f "$note" "$note.since"
   # shellcheck disable=SC2016
-  env HOME="$home" PATH="$tmp/bin:$PATH" REX_BLOCK=block:3001-r1 script -qec 'bash -c "(cd $HOME/web; claude --model opus; true); true"' /dev/null >/dev/null 2>&1 </dev/null &
+  env HOME="$home" PATH="$tmp/bin:$PATH" REX_BLOCK=block:z001-r1 script -qec 'bash -c "(cd $HOME/web; claude --model opus; true); true"' /dev/null >/dev/null 2>&1 </dev/null &
   pid=$!
   sleep 1.5
-  got=$(remember away block:3000-m1)
-  [ "$got" = "away 1" ] && [ "$(cat "$note")" = "$(open away:block:3000-m1 now "$home/web" claude abc-1 "--model opus")" ] || fail "a terminal that runs" "$got $(lines)"
+  got=$(remember away block:z000-m1)
+  [ "$got" = "away 1" ] && [ "$(grep z00 "$note")" = "$(open away:block:z000-m1 now "$home/web" claude abc-1 "--model opus")" ] || fail "a terminal that runs" "$got $(lines)"
   echo "ok (a terminal that runs is kept as it is now: the conversation, the folder and the options)"
   # As the session comes back that terminal still runs: the sandbox slept so briefly that its programs went on.
   t0=$(date +%s)
-  got=$(remember away --end block:3000-m1)
+  got=$(remember away --end block:z000-m1)
   wait "$pid" 2>/dev/null || true
   [ "$got" = "away 1" ] && [ $(($(date +%s) - t0)) -lt 15 ] || fail "ended" "$got, and it ran for $(($(date +%s) - t0)) s more"
-  [ "$(cat "$note")" = "$(open away:block:3000-m1 now "$home/web" claude abc-1 "--model opus")" ] || fail "ended" "$(lines)"
+  [ "$(grep z00 "$note")" = "$(open away:block:z000-m1 now "$home/web" claude abc-1 "--model opus")" ] || fail "ended" "$(lines)"
   echo "ok (as it comes back, a terminal of before that still runs is ended, and its kept line stays)"
 fi
 
 # ---- on your computer: the session moves into Done, and comes back (bin/rex-sandbox)
 
 T=$tmp/mac
+export T
 mkdir -p "$T/t"
 # A pretend Rex. Its sessions are in $T/rex.json, in the order of the app's sidebar, and what changes them lands in
 # $T/calls. A terminal on a host is refused as "not reached" as often as $T/unreached says, and the method named in
@@ -252,7 +254,7 @@ chmod +x "$T/rex" "$T/self"
 # sandbox answers "remember.sh away" with what $T/box-says holds. One from before put away answers nothing until
 # it has the scripts of now ($T/old-box).
 as() {
-  HERE=$here T=$T REX_SANDBOX_HOME=$T/state REX_SANDBOX_REX=$T/rex REX_SANDBOX_ICON='⛵' TMPDIR=$T/t bash -c '
+  HERE=$here REX_SANDBOX_HOME=$T/state REX_SANDBOX_REX=$T/rex REX_SANDBOX_ICON='⛵' TMPDIR=$T/t bash -c '
     . "$HERE/bin/rex-sandbox" || exit 1
     SELF=$T/self
     sleep() { :; }
@@ -426,7 +428,8 @@ fresh
 as 'cmd_away api-fix' || fail "away" "$(cat "$T/err")"
 rm -f "$T/calls"
 as 'ONECLI=true; cmd_delete api-fix --yes' || fail "delete" "$(cat "$T/err")"
-[ "$(calls)" = "delete,close Away api-fix,kill Done," ] && [ -z "$(ls "$T/state/sessions" | grep '^api-fix')" ] || fail "delete" "$(calls) $(ls "$T/state/sessions")"
+[ "$(calls)" = "delete,close Away api-fix,kill Done," ] || fail "delete" "$(calls)"
+for f in "$T/state/sessions"/api-fix*; do [ ! -e "$f" ] || fail "delete" "$f is left"; done
 echo "ok (deleted while put away: its tab in Done goes, and Done with it)"
 
 # The note in Done.
