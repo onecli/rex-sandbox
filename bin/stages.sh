@@ -218,7 +218,7 @@ EOF
 
 # The table: a line per tab. A number opens that pull request in the browser.
 stage_board() {
-  local text shown="" key urls url
+  local text shown="" key urls url t0
   trap 'printf "\033[?25h"' EXIT
   while :; do
     text=$(jq -r --argjson now "$(date +%s)" --argjson width "$(tput cols 2>/dev/null || echo 100)" "$(rules)"'
@@ -235,7 +235,9 @@ $(printf '%s\n' "$urls" | awk '{ n = split($0, p, "/"); printf "    \033[2m%d\03
       shown=$text
     fi
     key=""
-    IFS= read -rsn1 -t 2 key || { [ $? -gt 128 ] || return 0; }
+    # No key in two seconds, or no terminal any more? A Mac's bash 3.2 answers 1 to both, so the clock tells them apart.
+    t0=$SECONDS
+    IFS= read -rsn1 -t 2 key || { [ $((SECONDS - t0)) -ge 1 ] || return 0; }
     case "$key" in
       [1-9])
         url=$(printf '%s\n' "$urls" | sed -n "${key}p")
