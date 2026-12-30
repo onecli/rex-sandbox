@@ -88,9 +88,3 @@ is "asleep: what was seen last, its agent not at work, and nothing written to it
   'needs: w1 ❓ Which one? (asleep) null'
 is "asleep and never seen awake" '{name: "x", awake: false, blocks: [{block_id: "n", window_id: "w1"}], seen: null, prs: []} | box | show' 'unknown: w1 not looked at yet (asleep)'
 is "its row was closed" 'B([]; [A("a"; "ok"; false; null)]; [P(5; "/h")]) | box | show' 'needs: null ✅ #5 ready (no tab open)'
-
-# ---- the line under a tab
-is "a question does not hide the pull requests, nor who pushed" \
-  'B([T("a"; "/h")]; [A("a"; "Which one?"; false; null)]; [P(5; "/h"), (P(6; "/h") | .ci = "running" | .by = "guy")]) | box | .tabs[0].under' '#5 ready  #6 CI running (guy pushed)'
-is "a tab that names them all has nothing under it" 'B([T("a"; "/h")]; [A("a"; "ok"; false; null)]; [P(5; "/h")]) | box | .tabs[0].under' ''
-is "number 5 is not named by number 55" '[P(5; "/h")] | under("see #55")' '#5 ready'

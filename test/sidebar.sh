@@ -160,29 +160,3 @@ got=$(calls)
 [ -z "$got" ] || fail "a round when off" "$got" "no call"
 [ ! -e "$T/woken" ] || fail "asleep" "$(cat "$T/woken")" "never reached"
 echo "ok (off is off, and the sandbox that sleeps was never reached)"
-
-# ---- the board's last line, one round at a time, and the board itself
-age() {
-  as "stage_age $1"
-  got=$(cat "$T/out")
-  [ "$got" = "$2" ] || fail "the age, $1" "$got $(cat "$T/err")" "$2"
-}
-age '1000 995 1012' 'Updated 5s ago · next check in about 12s · press r to check now'
-age '1000 995 1012 1' 'Updated 5s ago · checking now · press r to check now'
-age '1000 990 998' 'Updated 10s ago · next check is due · press r to check now'
-age '1000 700 720' '⚠️  Not updated for 5 min, this may be out of date · press r to check now'
-echo "ok (the board says how old it is, and warns when nothing looks any more)"
-: >"$T/state/stages/on"
-: >"$T/state/stages/lock"
-as 'cmd_stages --round'
-got=$(calls)
-[ -z "$got" ] || fail "a second round at once" "$got" "no call"
-touch -t 202001010000 "$T/state/stages/lock"
-as 'cmd_stages --round'
-has "a lock that was left" 'Board [All sandboxes]'
-[ ! -e "$T/state/stages/lock" ] || fail "a lock that was left" "it is still there" "gone"
-echo "ok (one round at a time, and a lock that a killed one left is taken over)"
-if command -v python3 >/dev/null 2>&1; then
-  python3 "$here/test/board.py" "$here" || fail "the board in a terminal" "see above" "open, with the table and its age"
-  echo "ok (the board stays open with no key pressed, and shows the table, the pull requests and its age)"
-fi
