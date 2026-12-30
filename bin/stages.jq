@@ -145,7 +145,8 @@ def box:
 # ---- the board
 
 # The table, from all sandboxes: {text, urls}. A pull request's number is a link, and the key before it opens it too.
-def board($now; $width):
+# $told is what the manager last told the agent of each sandbox, by its name: {at, text}.
+def board($now; $width; $told):
   def numbers: [match("#([0-9]+)"; "g") | .captures[0].string];
   def head: {needs: "\u001b[1;33m  🟠 NEEDS YOU", working: "\u001b[1;36m  🔵 WORKING", waiting: "\u001b[1;34m  ⚪ WAITING",
     done: "\u001b[1;32m  🟢 DONE", unknown: "\u001b[2m  ⚫ NOT KNOWN"}[.] + "\u001b[0m";
@@ -157,10 +158,14 @@ def board($now; $width):
       | gsub("#(?<n>[0-9]+)"; .n as $n | $l[$n] as $u | if $u == null then "#" + $n else
           ($urls | index($u)) as $i | (if $i == null then "" else "\u001b[2m[\($i + 1)]\u001b[22m " end)
           + "\u001b]8;;\($u)\u001b\\\u001b[4m#\($n)\u001b[24m\u001b]8;;\u001b\\" end);
-  [stages[] as $s | [$all[] | select(.stage == $s)] | select(. != []) | "", ($s | head), (.[] | . as $x | .tabs | to_entries[]
+  [stages[] as $s | [$all[] | select(.stage == $s)] | select(. != []) | "", ($s | head), (.[] | . as $x | (.tabs | to_entries[]
       # (The boat is one character and two columns wide.)
       | (if .key == 0 then "⛵ " + $x.name else "" end) as $n
       | "    " + $n + (" " * ([(if .key == 0 then 27 else 28 end) - ($n | length), 1] | max))
           + (.value.say + (if .key == 0 and $x.stage == "working" then ", \((($now - $x.since) / 60) | floor) min" else "" end) | linked($x.links; $width - 34)),
-        (.value.under // "" | select(. != "") | "    " + (" " * 31) + linked($x.links; $width - 37)))]
+        (.value.under // "" | select(. != "") | "    " + (" " * 31) + linked($x.links; $width - 37))),
+      ($told[$x.name] // empty | (($now - .at) / 60 | floor) as $m
+        | "    " + (" " * 31) + "\u001b[2m↳ manager: " + (.text | gsub("\\s+"; " ") | cut([$width - 62, 20] | max))
+          + (if $m < 1 then ", just now" else ", \($m) min ago" end) + "\u001b[0m"))]
   | {text: join("\n"), urls: $urls};
+def board($now; $width): board($now; $width; {});

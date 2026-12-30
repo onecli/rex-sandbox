@@ -257,7 +257,7 @@ stage_fresh() { # now
 
 # The table, drawn again when it changes. Its last line alone is drawn every second, so that nothing flickers.
 stage_board() {
-  local now size rows cols drawn="" is got text="" shown="" lines=0 fresh key urls="" url t0 quick=0
+  local now size rows cols drawn="" is got text="" shown="" lines=0 fresh key urls="" url t0 quick=0 told='{}'
   trap 'printf "\033[?25h"' EXIT
   while :; do
     now=$(date +%s)
@@ -266,8 +266,13 @@ stage_board() {
     rows=${size% *} cols=${size#* }
     [ "${cols:-0}" -gt 0 ] 2>/dev/null || { rows=40 cols=100; }
     # By the minute too, for "at work, 12 min".
-    is="$(file_time "$ST/board.json") $size $((now / 60))"
-    if [ "$is" != "$drawn" ] && got=$(jq -c --argjson now "$now" --argjson width "$cols" "$(rules) board(\$now; \$width)" "$ST/board.json" 2>/dev/null) && [ -n "$got" ]; then
+    is="$(file_time "$ST/board.json") $size $((now / 60)) $(file_time "$STATE/manager/log.jsonl")"
+    if [ "$is" != "$drawn" ]; then
+      # What the manager last told each sandbox's agent, when you have one.
+      told=$(tail -n 200 "$STATE/manager/log.jsonl" 2>/dev/null | jq -cs 'map({key: .name, value: {at, text}}) | from_entries' 2>/dev/null)
+      [ -n "$told" ] || told='{}'
+    fi
+    if [ "$is" != "$drawn" ] && got=$(jq -c --argjson now "$now" --argjson width "$cols" --argjson told "$told" "$(rules) board(\$now; \$width; \$told)" "$ST/board.json" 2>/dev/null) && [ -n "$got" ]; then
       drawn=$is
       text=$(jq -r .text <<<"$got")
       urls=$(jq -r '.urls[]' <<<"$got")

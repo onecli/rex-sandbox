@@ -100,3 +100,6 @@ is "the board: a key before each pull request, and what the keys open" \
   "[$under | box | .since = 0] | board(0; 120) | (.text | $plain | split(\"\\n\") | map(sub(\"^ +\"; \"\")) | join(\"|\")) + \" => \" + (.urls | join(\",\"))" \
   '|🟠 NEEDS YOU|⛵ x                        ❓ Go on?|[1] #5 ready  [2] #6 CI running => u5,u6'
 is "the board: for how long it is at work" '[B([T("a"; "/h")]; [A("a"; ""; true; null)]; []) | box | .since = 0] | board(130; 120) | .text | contains("at work, 2 min") | tostring' 'true'
+is "the board: what the manager told its agent last, and when" \
+  "[$under | box | .since = 0] | board(200; 120; {x: {at: 20, text: \"CI is red on #5.\\nFix it.\"}}) | .text | $plain | split(\"\\n\") | last | sub(\"^ +\"; \"\")" \
+  '↳ manager: CI is red on #5. Fix it., 3 min ago'
