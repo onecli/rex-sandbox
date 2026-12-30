@@ -214,11 +214,11 @@ stage_board_block() { api_s session.list_blocks "$1" | jq -r '[.blocks[]? | sele
 stage_off() {
   local shown key was set id cur own i
   rm -f "$ST/on"
-  # A round that is under way ends first, or it would make the headings again. (A lock that was left is taken over
-  # after two minutes.)
-  for i in $(seq 1 130); do
+  # A round that is under way ends first, or it would make the headings again. A lock that was left is taken over after
+  # two minutes, which "find" counts as three on Linux (whole minutes, more than two), so this waits longer than that.
+  for i in $(seq 1 200); do
     ! stage_lock || break
-    [ "$i" -lt 130 ] || die "another round does not end. Try again in a moment"
+    [ "$i" -lt 200 ] || die "another round does not end. Try again in a moment"
     sleep 1
   done
   shown=$(cat "$ST/shown.json" 2>/dev/null) || { echo "stages are off"; return 0; }
