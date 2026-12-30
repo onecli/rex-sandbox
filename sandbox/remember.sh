@@ -14,6 +14,8 @@
 #
 # The note, ~/.config/rex-sandbox/open, has a line per terminal, its fields divided by the character 0x1f:
 #   terminal, start of the machine, folder, claude|codex|...|run|"", conversation or command, the agent's options
+# A line whose terminal begins with "away:" is of a session that was put away (rex-sandbox away). Its terminal is
+# closed, and the line waits for the one that stands for it when the session comes back.
 # Its values are data: none of them is ever run as code. The list of "keep", ~/.config/rex-sandbox/keep, is the
 # opposite: a folder and a command per line, there to be run.
 C=$HOME/.config/rex-sandbox
@@ -161,6 +163,9 @@ EOF
   fi
   start_kept "$now"
   while IFS= read -r line; do
+    # Of a session that was put away: kept until the terminal that stands for it takes it (back).
+    case "$line" in away:*) new="$new$line
+"; continue ;; esac
     case "$seen" in *" ${line%%"$SEP"*} "*) continue ;; esac
     [ $(($(date +%s) - since)) -lt 600 ] || continue
     case "$line" in *"$SEP$now$SEP"*) ;; ?*) new="$new$line
@@ -171,15 +176,23 @@ EOF
 }
 
 back() {
-  local line since dir kind what opts block args=()
+  local line="" since dir kind what opts block args=() was=""
   [ -n "${REX_BLOCK:-}" ] || return 0
-  line=$(grep "^$REX_BLOCK$SEP" "$NOTE" 2>/dev/null | head -1)
+  # A terminal that stands for one of a session that was put away (REX_SANDBOX_WAS, which rex-sandbox gives it as
+  # the session comes back): that one's line, once. It goes before a line of its own, which the watcher can have
+  # written a moment ago. Afterwards, and in every other terminal, its own line.
+  if [[ ${REX_SANDBOX_WAS:-} =~ ^[A-Za-z0-9:_-]+$ ]]; then
+    line=$(grep "^away:$REX_SANDBOX_WAS$SEP" "$NOTE" 2>/dev/null | head -1)
+    [ -z "$line" ] || was=1
+  fi
+  [ -n "$line" ] || line=$(grep "^$REX_BLOCK$SEP" "$NOTE" 2>/dev/null | head -1)
   [ -n "$line" ] || return 0
   IFS=$SEP read -r block since dir kind what opts <<EOF
 $line
 EOF
-  # On the same start of the machine this is only another login shell in that terminal.
-  [ "$since" != "$(boot)" ] || return 0
+  # On the same start of the machine this is only another login shell in that terminal. Not when it stands for
+  # another: that one is closed, whether the machine slept since or not.
+  [ -n "$was" ] || [ "$since" != "$(boot)" ] || return 0
   # Taken out first, so that what does not open is not tried again by every new shell.
   (lock; umask 077; grep -v "^$block$SEP" "$NOTE" >"$NOTE.new"; mv "$NOTE.new" "$NOTE")
   # A line of before own_path can still have the other name.
@@ -244,8 +257,76 @@ hook() {
   printf '\n%s\n' 'case $- in *i*) [ ! -s ~/.config/rex-sandbox/open ] || { rs=$(mktemp); bash ~/.config/rex-sandbox/remember.sh back "$rs"; [ ! -s "$rs" ] || cd "$(cat "$rs")"; rm -f "$rs"; unset rs; } ;; esac' >>"$f"
 }
 
+# The session of these terminals is put away (rex-sandbox away) or, with --end, comes back: what is open in each is
+# kept in a line under "away:" and the terminal's name, for the one that will stand for it.
+# Rex gives a terminal one name on your computer, which is the one rex-sandbox knows, and another in here
+# (REX_BLOCK). It makes both by one clock, the one in here right after the other, and a name begins with its
+# time. So the terminals of the session are those named in here after the session's first one there, and with
+# both in order the first is the first, and so on. When there are not as many in here as there, nothing is
+# kept: a guess could open a conversation in another's tab. (As the session comes back it is in order all the
+# same, for there is nothing better then.) What was kept before stays kept.
+# With --end such a terminal can be running still, though no tab shows it any more: after a sleep so short that
+# its programs went on, or started again by Rex in here with the machine. It is noted as it is now, and ended, in
+# Rex in here too, which would start it again. A line kept for a terminal that is none of these was never taken,
+# and never will be. Answers "away <how many lines it keeps>", which is how rex-sandbox knows that this ran.
+away() { # [--end] terminal...
+  local end="" t r line p s n=0 new="" theirs ours all first need="" gone="" PATH=$HOME/.local/bin:$PATH
+  [ "${1:-}" != --end ] || { end=1; shift; }
+  save
+  lock
+  umask 077
+  theirs=$(printf '%s\n' "$@" | grep -E '^[A-Za-z0-9:_-]+$' | LC_ALL=C sort -u)
+  first=$(printf '%s\n' "$theirs" | head -1)
+  [ -n "$first" ] || { echo "away 0"; return 0; }
+  ours=$(cut -d "$SEP" -f1 "$NOTE" 2>/dev/null | grep -v '^away:' | F=$first LC_ALL=C awk '$0 > ENVIRON["F"]' | LC_ALL=C sort -u)
+  all=$ours
+  for t in $theirs; do grep -q "^away:$t$SEP" "$NOTE" 2>/dev/null || need="$need$t "; done
+  # shellcheck disable=SC2086 # counted as words
+  if [ -z "$end" ] && [ "$(set -- $need; echo $#)" != "$(set -- $ours; echo $#)" ]; then
+    echo "not as many here as there: $(set -- $ours; echo $#) and $(set -- $need; echo $#)"
+    return 0
+  fi
+  for t in $theirs; do
+    case " $need " in
+      *" $t "*)
+        # The next of ours, in order.
+        r=${ours%%$'\n'*}
+        [ -n "$r" ] || continue
+        case "$ours" in *$'\n'*) ours=${ours#*$'\n'} ;; *) ours="" ;; esac
+        line=$(grep "^$r$SEP" "$NOTE" 2>/dev/null | head -1)
+        line=away:$t$SEP${line#*"$SEP"}
+        gone="$gone $r "
+        ;;
+      *) line=$(grep "^away:$t$SEP" "$NOTE" 2>/dev/null | head -1) ;;
+    esac
+    new="$new$line
+"
+    n=$((n + 1))
+  done
+  if [ -n "$end" ]; then
+    # (Not started when it does not run: that is the case in a test, never in a sandbox.)
+    s=$(rex --autostart=false ls --json 2>/dev/null | jq -r '.sessions // [] | .[].session_id' 2>/dev/null)
+    for r in $all; do
+      gone="$gone $r "
+      for t in $s; do rex --autostart=false api call block.close "$(jq -cn --arg s "$t" --arg b "$r" '{session_id: $s, block_id: $b}')" >/dev/null 2>&1; done
+      for p in $(ps -eo pid=,tty= | awk '$2 ~ /^pts/ { print $1 }'); do
+        [ "$(tr '\0' '\n' <"/proc/$p/environ" 2>/dev/null | sed -n 's/^REX_BLOCK=//p' | head -1)" != "$r" ] || kill -HUP "$p" 2>/dev/null
+      done
+    done
+  fi
+  # The lines of other terminals stay as they are. Of these, the kept ones are what is left.
+  while IFS= read -r line; do
+    case "$line" in away:*) continue ;; esac
+    case "$gone" in *" ${line%%"$SEP"*} "*) continue ;; esac
+    [ -z "$line" ] || new="$new$line
+"
+  done 2>/dev/null <"$NOTE"
+  printf '%s' "$new" >"$NOTE.new" && mv "$NOTE.new" "$NOTE"
+  echo "away $n"
+}
+
 case "${1:-}" in
   save | hook) "$1" ;;
   back) back "${2:-}" ;;
-  keep | drop | kept) "$@" ;;
+  keep | drop | kept | away) "$@" ;;
 esac

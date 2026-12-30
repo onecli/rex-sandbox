@@ -1,5 +1,5 @@
 #!/bin/sh
-# Loads rex_sandbox.lua into a throwaway Rex config and checks that its three actions load without errors,
+# Loads rex_sandbox.lua into a throwaway Rex config and checks that its four actions load without errors,
 # with the right names and titles. Changes nothing in your own config and makes no sandbox.
 set -eu
 here=$(cd "$(dirname "$0")/.." && pwd)
@@ -28,16 +28,16 @@ require("rex_sandbox").setup{ $2 }
 rex.action = real
 EOF
   out=$("$rex" config check "$tmp/init.lua") || { echo "$out"; echo "FAIL ($1): the config has errors" >&2; exit 1; }
-  echo "$out" | grep -q '^actions: 3$' || { echo "$out"; echo "FAIL ($1): expected 3 actions" >&2; exit 1; }
+  echo "$out" | grep -q '^actions: 4$' || { echo "$out"; echo "FAIL ($1): expected 4 actions" >&2; exit 1; }
   echo "$out" | grep -q "^bindings: $5\$" || { echo "$out"; echo "FAIL ($1): expected $5 bindings" >&2; exit 1; }
-  echo "ok ($1): 3 actions, $5 bindings"
+  echo "ok ($1): 4 actions, $5 bindings"
 }
 
 # On a Mac the plugin takes Cmd+V too.
 mac=0
 [ ! -x /usr/bin/osascript ] || mac=1
 check default '' '^sandbox_[a-z]+$' '^Sandbox: ' $mac
-check keys 'keys = { new = "cmd+shift+n", sessions = "cmd+shift+b" }' '^sandbox_[a-z]+$' '^Sandbox: ' $((2 + mac))
+check keys 'keys = { new = "cmd+shift+n", sessions = "cmd+shift+b", away = "cmd+shift+d" }' '^sandbox_[a-z]+$' '^Sandbox: ' $((3 + mac))
 check "no paste" 'keys = { paste = false }' '^sandbox_[a-z]+$' '^Sandbox: ' 0
 check label 'label = "Work Mac"' '^sandbox_work_mac_[a-z]+$' '^Sandbox %(Work Mac%): ' $mac
 check options 'vault = "work", services = "github", size = "small", idle_minutes = 30' '^sandbox_[a-z]+$' '^Sandbox: ' $mac

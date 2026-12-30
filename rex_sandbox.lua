@@ -23,6 +23,7 @@ M.defaults = {
   keys = {               -- false leaves an action unbound
     new = false,
     sessions = false,
+    away = false,        -- put the session in front away, into "Done"
     paste = "cmd+v",     -- on a Mac, and only when your config has not given the key to something else
   },
 }
@@ -207,13 +208,26 @@ function M.setup(opts)
   -- Opening always goes through wake, also for a session that is awake: wake is what notices a vault session
   -- that ended in the OneCLI account or an address that changed, and mends it, and it opens the session's
   -- tab again when its last one was closed. It costs about a second.
+  -- One that was put away is not waited for: "back" answers at once with its session, open again with a tab that
+  -- wakes the sandbox and shows the steps. Rex stops an action's command after 30 seconds, and a wake with
+  -- every tab to open again can take longer.
   local function open(name)
-    local res = run({ "wake", name, "--json" }, 28, "The sandbox may still be waking. Open it again in a moment.")
+    local res = run({ "back", name, "--json" }, 20)
+    if not res.away then
+      res = run({ "wake", name, "--json" }, 28, "The sandbox may still be waking. Open it again in a moment.")
+    end
     show(name, res)
     return res
   end
 
-  local function state_icon(state)
+  -- Its sandbox sleeps, its session is closed, and a tab in the session "Done" stands for it: Rex folds a session
+  -- into one row, so that is the folder. Open, or Enter in that tab, brings it back with its tabs.
+  local function put_away(args)
+    return run(args, 28, "Look in Sandbox: Sessions… whether it is put away.")
+  end
+
+  local function state_icon(state, away)
+    if away then return "archivebox" end
     if state == "awake" then return "bolt" end
     if state == "asleep" then return "moon" end
     return "cloud"
@@ -241,7 +255,7 @@ function M.setup(opts)
     name = PREFIX .. "sessions",
     title = TITLE .. "Sessions…",
     category = cfg.category,
-    keywords = "sandbox cloud boat onecli open wake sleep delete box",
+    keywords = "sandbox cloud boat onecli open wake sleep delete box put away done",
     args = { name = "string?" },
     run = function(ctx, args)
       if args and args.name and args.name ~= "" then return open(args.name) end
@@ -255,8 +269,8 @@ function M.setup(opts)
         items[#items + 1] = {
           id = s.name,
           title = s.name,
-          subtitle = ("%s · %s"):format(s.state or "unknown", s.id or ""),
-          icon = state_icon(s.state),
+          subtitle = ("%s · %s"):format(s.away and "put away" or s.state or "unknown", s.id or ""),
+          icon = state_icon(s.state, s.away),
         }
       end
       local choice = rex.ui.pick{ title = "Sandbox sessions", placeholder = "Filter sessions", items = items }
@@ -265,19 +279,22 @@ function M.setup(opts)
       if choice == "__new__" then return ask_new() end
 
       local s = by_name[choice] or {}
-      local action = rex.ui.pick{
-        title = choice,
-        placeholder = "Choose what to do",
-        items = {
-          { id = "open", title = "Open", subtitle = s.state == "awake" and "Connect to it" or "Wake it, then connect", icon = "terminal" },
-          { id = "sleep", title = "Sleep", subtitle = "Stop the sandbox. Its disk is kept and it costs nothing while stopped", icon = "moon" },
-          { id = "delete", title = "Delete…", subtitle = "End its vault access and delete the sandbox for good", icon = "trash" },
-        },
+      local what = {
+        { id = "open", title = "Open", subtitle = s.away and "Bring it back with its tabs, then connect"
+          or s.state == "awake" and "Connect to it" or "Wake it, then connect", icon = "terminal" },
       }
+      if not s.away then
+        what[#what + 1] = { id = "away", title = "Put away", subtitle = "The sandbox sleeps, and its row moves into Done. Open brings it back with its tabs", icon = "archivebox" }
+      end
+      what[#what + 1] = { id = "sleep", title = "Sleep", subtitle = "Stop the sandbox. Its disk is kept and it costs nothing while stopped", icon = "moon" }
+      what[#what + 1] = { id = "delete", title = "Delete…", subtitle = "End its vault access and delete the sandbox for good", icon = "trash" }
+      local action = rex.ui.pick{ title = choice, placeholder = "Choose what to do", items = what }
       if not action then return end
 
       if action == "open" then
         open(choice)
+      elseif action == "away" then
+        put_away({ "away", choice, "--json" })
       elseif action == "sleep" then
         disconnect(choice)
         run({ "sleep", choice }, 28)
@@ -295,6 +312,22 @@ function M.setup(opts)
           run({ "delete", choice, "--yes" }, 28)
         end
       end
+    end,
+  }
+
+  -- The session in front, when it is a sandbox's (the command knows by its terminals, else by its name). From a
+  -- script: `rex do sandbox_away name=work`.
+  rex.action{
+    name = PREFIX .. "away",
+    title = TITLE .. "Put Away",
+    description = "The sandbox sleeps, and its session moves into Done as a tab. Open brings it back with its tabs.",
+    category = cfg.category,
+    keywords = "sandbox done put away archive fold hide tidy sleep finished",
+    args = { name = "string?" },
+    run = function(ctx, args)
+      if args and args.name and args.name ~= "" then return put_away({ "away", args.name, "--json" }) end
+      if not ctx.session_id then error("rex-sandbox: no session is in front. Say which: name=<session>", 0) end
+      return put_away({ "away", "--session", ctx.session_id, "--json" })
     end,
   }
 

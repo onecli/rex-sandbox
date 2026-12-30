@@ -131,8 +131,9 @@ end
 rex.on("block_created", function(ctx, ev)
   if ev.host or ev.flavor ~= SHELL then return end
   -- The tabs rex-sandbox opens on this computer itself: New Session's, which shows the steps while the
-  -- sandbox is made, the one that wakes a sandbox and the one that says it is asleep.
-  if ev.label and (ev.label:find("^Starting ") or ev.label:find("^Waking ") or ev.label:find("^Asleep ")) then return end
+  -- sandbox is made, the one that wakes a sandbox, the one that says it is asleep, and the one of a session
+  -- that is put away (in the session that holds those, should a sandbox have that session's name).
+  if ev.label and (ev.label:find("^Starting ") or ev.label:find("^Waking ") or ev.label:find("^Asleep ") or ev.label:find("^Away ")) then return end
   local name = session_label(ctx.session_id)
   local host_id = name and sandbox_hosts()[name]
   if not host_id then return end

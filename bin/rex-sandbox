@@ -9,11 +9,14 @@
 #   rex-sandbox list             your sandbox sessions and whether each is awake
 #   rex-sandbox wake <name>      wake a sleeping sandbox and learn where it is now
 #   rex-sandbox sleep <name>     stop a sandbox. Its disk is kept and it costs nothing while stopped
+#   rex-sandbox away <name>      put a session away: its sandbox sleeps, and in the Rex app it moves into "Done".
+#                                wake, or Enter on it there, brings it back with its tabs and agent conversations
 #   rex-sandbox delete <name>    end its OneCLI session and delete the sandbox
 #   rex-sandbox doctor           check that everything it needs is here and signed in
 #   rex-sandbox connect <name>   (used by ssh) carry one connection to the sandbox. Never wakes it
 #   rex-sandbox tabs [--start]   (started by the plugin) keep every terminal of a sandbox's session in it
 #   rex-sandbox asleep <name>    (opened by "tabs") the note in a sleeping sandbox's tab. Enter wakes it
+#   rex-sandbox away-note <name> (opened by "away") the note of a session in Done. Enter brings it back
 #   rex-sandbox paste <name>     (run by the plugin at Cmd+V) send the clipboard's picture or files to the sandbox
 #   rex-sandbox state <name>     awake, asleep, starting or gone, as the provider says
 #
@@ -39,7 +42,7 @@ mkdir -p "$STATE/sessions" "$STATE/ssh.d" "$STATE/known_hosts.d"
 if [ -f "$STATE/config" ]; then
   while IFS='=' read -r k v; do
     case "$k" in
-      VAULT | SERVICES | SIZE | IDLE_MINUTES | CLOSE_MINUTES | IMAGE | CUSTOM | ONECLI | REX | KIND | PROVIDER | BOAT_ENVIRONMENT | TABS | LOADER | ICON | REPOS | AGENT)
+      VAULT | SERVICES | SIZE | IDLE_MINUTES | CLOSE_MINUTES | IMAGE | CUSTOM | ONECLI | REX | KIND | PROVIDER | BOAT_ENVIRONMENT | TABS | LOADER | ICON | REPOS | AGENT | DONE)
         # An empty ICON means no mark, so REX_SANDBOX_ICON= wins over the file as any set variable does.
         [ "$k" = ICON ] && [ -n "${REX_SANDBOX_ICON+set}" ] && continue
         eval "cur=\${REX_SANDBOX_$k:-}"
@@ -59,6 +62,10 @@ ONECLI=${REX_SANDBOX_ONECLI:-onecli}
 REX=${REX_SANDBOX_REX:-rex}
 KIND=${REX_SANDBOX_KIND:-claude}
 TABS=${REX_SANDBOX_TABS:-auto}
+# The session of the Rex app that holds what you put away (rex-sandbox away), a tab each. Rex folds a session
+# into one row, so this is the folder they go into.
+DONE=${REX_SANDBOX_DONE:-Done}
+case $DONE in *[[:cntrl:]]*) echo "rex-sandbox: DONE has a control character in it" >&2; exit 2 ;; esac
 PROVIDER=${REX_SANDBOX_PROVIDER:-boat}
 
 # shellcheck source=../providers/boat.sh
@@ -160,7 +167,10 @@ rex_tab_size() {
 # into it, and with "behind" it opens behind the tab that is open there (the door of rex-sandbox-door, which
 # swings open first) and this prints the session and the new tab's window. The server reaches a new host on
 # first use, and until then answers "the host has not been reached" (for 3 seconds from 280 ms away), so it
-# is asked again.
+# is asked again. A tab that stands for one of a session that was put away is told which (TAB_WAS, see
+# rex_back) and gets its name again (TAB_LABEL), and the wait for a sandbox that just woke can be made longer
+# (TAB_WAIT, milliseconds).
+TAB_WAS="" TAB_LABEL="" TAB_WAIT=""
 rex_open_tab() { # name hostid [session] [behind]
   local name=$1 hid=$2 sid=${3:-} behind=${4:-} layout line s on r t0 focus=true
   [ -n "$behind" ] && focus=false
@@ -177,23 +187,27 @@ EOF
   fi
   # Made at the size the app draws at (rex_tab_size), or the app draws it 80 columns wide.
   # With a project (PROJECT, only while "new" runs) the tab starts sandbox/project.sh, else the login shell.
-  layout=$(jq -cn --arg h "$hid" --argjson z "$(z=$(rex_tab_size); echo "${z:-null}")" --arg c "${PROJECT:+$PROJECT_RUN}" \
-    '((if $z then {size: $z} else {} end) + (if $c != "" then {shell: "none", command: ["/bin/bash", "-lc", $c]} else {} end)) as $o
+  layout=$(jq -cn --arg h "$hid" --argjson z "$(z=$(rex_tab_size); echo "${z:-null}")" --arg c "${PROJECT:+$PROJECT_RUN}" --arg w "$TAB_WAS" \
+    '((if $z then {size: $z} else {} end) + (if $c != "" then {shell: "none", command: ["/bin/bash", "-lc", $c]} else {} end)
+      + (if $w != "" then {env: {REX_SANDBOX_WAS: $w}} else {} end)) as $o
     | {block: ({flavor: "com.superlogical.terminal.shell", host: $h} + (if ($o | length) > 0 then {options: $o} else {} end))}')
   t0=$(now_ms)
   while :; do
     if [ -n "$sid" ]; then
-      r=$("$REX" api call session.new_window "$(jq -cn --arg s "$sid" --argjson l "$layout" --argjson f "$focus" '{session_id: $s, layout: $l, focus: $f}')" 2>&1) && {
+      r=$("$REX" api call session.new_window "$(jq -cn --arg s "$sid" --argjson l "$layout" --argjson f "$focus" --arg w "$TAB_LABEL" \
+        '{session_id: $s, layout: $l, focus: $f} + (if $w != "" then {window_label: $w} else {} end)')" 2>&1) && {
         if [ -n "$behind" ]; then echo "$sid $(printf '%s' "$r" | jq -r '.window_id // empty')"; else echo "$sid"; fi
         return 0
       }
     else
-      r=$("$REX" api call session.create "$(jq -cn --arg n "$(rex_label "$name")" --argjson l "$layout" '{label: $n, initial_windows: [{layout: $l}]}')" 2>&1) &&
+      r=$("$REX" api call session.create "$(jq -cn --arg n "$(rex_label "$name")" --argjson l "$layout" --arg w "$TAB_LABEL" \
+        '{label: $n, initial_windows: [{layout: $l} + (if $w != "" then {window_label: $w} else {} end)]}')" 2>&1) &&
         { printf '%s' "$r" | jq -r '.session_id // empty'; return 0; }
     fi
     case "$r" in *"not been reached"*) ;; *) say "Rex did not open the tab: $(printf '%s' "$r" | tail -1)"; return 1 ;; esac
-    [ $(($(now_ms) - t0)) -gt 15000 ] && { say "Rex did not reach the sandbox within 15 seconds"; return 1; }
-    sleep 0.2
+    [ $(($(now_ms) - t0)) -gt "${TAB_WAIT:-15000}" ] && { say "Rex did not reach the sandbox within $((${TAB_WAIT:-15000} / 1000)) seconds"; return 1; }
+    # Often at first: a sandbox that is awake is reached in a moment. After that Rex goes by its own clock.
+    if [ $(($(now_ms) - t0)) -gt 15000 ]; then sleep 1; else sleep 0.2; fi
   done
 }
 
@@ -949,9 +963,11 @@ cmd_list() {
     name=$(jq -r .name "$f")
     id=$(jq -r .id "$f")
     st=$(printf '%s\n' "$states" | awk -v i="$id" '$1==i{print $2}')
-    jq -c --arg st "${st:-gone}" '{name, id, state: $st, host: (.name + ".rex-sandbox"), created}' "$f"
+    # "away": put away, with its tab in DONE (cmd_away). In the table it is the state of one that sleeps.
+    jq -c --arg st "${st:-gone}" --argjson away "$([ -f "${f%.json}.away" ] && echo true || echo false)" \
+      '{name, id, state: $st, host: (.name + ".rex-sandbox"), created, away: $away}' "$f"
   done | if [ -n "$JSON" ]; then jq -s -c .; else
-    jq -r '"\(.name)\t\(.state)\t\(.id)\t\(.created)"' | awk -F'\t' 'BEGIN{printf "%-24s %-8s %-14s %s\n","NAME","STATE","SANDBOX","CREATED"} {printf "%-24s %-8s %-14s %s\n",$1,$2,$3,$4}'
+    jq -r '"\(.name)\t\(if .away and .state == "asleep" then "away" else .state end)\t\(.id)\t\(.created)"' | awk -F'\t' 'BEGIN{printf "%-24s %-8s %-14s %s\n","NAME","STATE","SANDBOX","CREATED"} {printf "%-24s %-8s %-14s %s\n",$1,$2,$3,$4}'
   fi
 }
 
@@ -1097,6 +1113,16 @@ EOF
     hid=$(rex_host_id "$name" "$address")
     if [ -z "$hid" ]; then
       say "Rex here has no host $name, so its tab could not be opened"
+    elif [ -f "$STATE/sessions/$name.away" ]; then
+      # It was put away (cmd_away): its session and its tabs come back, in this tab's place when this is the tab
+      # that wakes it. When they do not open, it stays put away and the next wake tries again. (2: another wake
+      # is bringing it back now, and this one opens no more than a tab of its own.)
+      rsid=$(rex_back "$name" "$hid" "${here:+${REX_BLOCK:+here}}")
+      case $? in
+        0) ;;
+        2) rsid=""; [ -z "$here" ] || [ -z "${REX_BLOCK:-}" ] || rex_tab_here "$hid" || die "$name is awake, but its terminal did not open here" ;;
+        *) rsid=""; [ -z "$here" ] || die "$name is awake, but its tabs did not open" ;;
+      esac
     elif [ -n "$here" ] && [ -n "${REX_BLOCK:-}" ]; then
       rex_tab_here "$hid" || die "$name is awake, but its terminal did not open here"
     else
@@ -1123,14 +1149,15 @@ EOF
 # A terminal on host <hostid> in this terminal's place ($REX_BLOCK, which Rex sets in its terminals): beside
 # it, so that it takes its place when this one ends. The server reaches a new host on first use, and after a
 # wake its old connection to the sandbox can still be the one that failed (409, "Connection closed"), so any
-# refusal is tried again, for 20 seconds.
+# refusal is tried again, for 20 seconds (TAB_WAIT, as for rex_open_tab, and TAB_WAS).
 rex_tab_here() { # hostid
   local r t0
   t0=$(now_ms)
   while :; do
-    r=$("$REX" api call -s "$REX_BLOCK" session.new_split "$(jq -cn --arg b "$REX_BLOCK" --arg h "$1" \
-      '{anchor_id: $b, direction: "horizontal", side: "after", focus: true, layout: {block: {flavor: "com.superlogical.terminal.shell", host: $h}}}')" 2>&1) && return 0
-    [ $(($(now_ms) - t0)) -gt 20000 ] && { say "Rex did not open the tab: $(printf '%s' "$r" | tr -s '\n' ' ' | tail -c 200)"; return 1; }
+    r=$("$REX" api call -s "$REX_BLOCK" session.new_split "$(jq -cn --arg b "$REX_BLOCK" --arg h "$1" --arg w "$TAB_WAS" \
+      '{anchor_id: $b, direction: "horizontal", side: "after", focus: true, layout: {block: ({flavor: "com.superlogical.terminal.shell", host: $h}
+        + (if $w != "" then {options: {env: {REX_SANDBOX_WAS: $w}}} else {} end))}}')" 2>&1) && return 0
+    [ $(($(now_ms) - t0)) -gt "${TAB_WAIT:-20000}" ] && { say "Rex did not open the tab: $(printf '%s' "$r" | tr -s '\n' ' ' | tail -c 200)"; return 1; }
     sleep 0.3
   done
 }
@@ -1177,15 +1204,374 @@ cmd_delete() {
   why=$(provider_delete "$id") || say "the sandbox $id could not be deleted (${why:-the provider refused}). Check your provider"
   use_rex && rex_forget_tabs "$name"
   use_rex && "$REX" hosts remove "$name" >/dev/null 2>&1
-  rm -f "$(session_file "$name")" "$STATE/sessions/$name.refused" "$STATE/sessions/$name.waking" "$STATE/sessions/$name".*.asleep "$STATE/sessions/$name".*.programs "$STATE/sessions/$name.project" "$STATE/ssh.d/$name.conf" "$STATE/known_hosts.d/$name"
+  # One that was put away: its tab in DONE, and what was noted of its tabs.
+  [ ! -f "$STATE/sessions/$name.away" ] || { use_rex && done_drop "$name"; }
+  rm -rf "$STATE/sessions/$name.away.lock"
+  rm -f "$(session_file "$name")" "$STATE/sessions/$name.away" "$STATE/sessions/$name.refused" "$STATE/sessions/$name.waking" "$STATE/sessions/$name".*.asleep "$STATE/sessions/$name".*.programs "$STATE/sessions/$name.project" "$STATE/ssh.d/$name.conf" "$STATE/known_hosts.d/$name"
   echo "$name is deleted"
+}
+
+# ----------------------------------------------------------------------------------------------- put away
+
+# Rex has no folder for sessions. What folds into one row is a session, with its tabs under it. So the folder is
+# a session, DONE, and a session that is put away is a tab in it: a note on this computer (cmd_away_note). Its
+# sandbox sleeps and its own session is closed. It comes back as it was (rex_back): a terminal for each one it
+# had, in the folder and with the agent's conversation that were open there (sandbox/remember.sh).
+# sessions/<name>.away says that a session is put away, and what its tabs were:
+#   {"at": <seconds>, "active": <the tab in front>, "tabs": [{"block": "<terminal>", "label": "<the tab's name,
+#   when you gave it one>", "program": "<what was open in it>"}]}
+
+# The REX_SANDBOX_* settings given to this command as variables, for the terminals it opens on this computer.
+own_env() { jq -cn '$ENV | with_entries(select(.key | test("^REX_SANDBOX_[A-Z_]+$")) | select(.key | startswith("REX_SANDBOX_TAB_") | not))'; }
+rex_blocks() { "$REX" api call session.list_blocks "$(jq -cn --arg s "$1" '{session_id: $s}')" 2>/dev/null; }
+# The sessions of the Rex server here that are named after <name>.
+rex_named() { "$REX" api call session.list 2>/dev/null | jq -r --arg l "$1" "$JQ_PLAIN"' .sessions[]? | select((.label | plain) == $l) | .session_id'; }
+
+# The session that holds what is put away: one labelled DONE with such a note in it, else any labelled DONE.
+done_session() {
+  local s first=""
+  for s in $("$REX" api call session.list 2>/dev/null | jq -r --arg l "$DONE" '.sessions[]? | select(.label == $l) | .session_id'); do
+    [ -n "$first" ] || first=$s
+    rex_blocks "$s" | jq -e 'any(.blocks[]?; (.label // "") | startswith("Away "))' >/dev/null && { echo "$s"; return 0; }
+  done
+  [ -z "$first" ] || echo "$first"
+}
+
+# A tab for <name> in DONE, which is made for the first one: the note of cmd_away_note, under the name its
+# session had. One that is there is left as it is. Prints DONE's session.
+done_add() { # name program
+  local name=$1 sid r layout
+  sid=$(done_session)
+  if [ -n "$sid" ] && rex_blocks "$sid" | jq -e --arg l "Away $name" 'any(.blocks[]?; .label == $l and .window_id != null)' >/dev/null; then
+    echo "$sid"
+    return 0
+  fi
+  layout=$(jq -cn --arg n "$name" --arg self "$SELF" --arg p "${2:-}" --argjson env "$(own_env)" \
+    '{block: {flavor: "com.superlogical.terminal.shell", label: ("Away " + $n), options: {shell: "none", command: [$self, "away-note", $n, $p], env: $env}}}')
+  if [ -n "$sid" ]; then
+    r=$("$REX" api call session.new_window "$(jq -cn --arg s "$sid" --arg w "$(rex_label "$name")" --argjson l "$layout" \
+      '{session_id: $s, window_label: $w, focus: false, layout: $l}')" 2>&1) || { say "Rex did not make the tab in $DONE: $(printf '%s' "$r" | tail -1)"; return 1; }
+  else
+    r=$("$REX" api call session.create "$(jq -cn --arg d "$DONE" --arg w "$(rex_label "$name")" --argjson l "$layout" \
+      '{label: $d, initial_windows: [{window_label: $w, layout: $l}]}')" 2>&1) || { say "Rex did not make $DONE: $(printf '%s' "$r" | tail -1)"; return 1; }
+    sid=$(printf '%s' "$r" | jq -r '.session_id // empty')
+  fi
+  [ -n "$sid" ] && echo "$sid"
+}
+
+# The tab of <name> is taken out of DONE, and DONE is closed with its last one: Rex keeps a session whose last
+# tab was closed, as an empty row. (No answer is not an empty session.)
+done_drop() { # name
+  local s b n
+  for s in $("$REX" api call session.list 2>/dev/null | jq -r --arg l "$DONE" '.sessions[]? | select(.label == $l) | .session_id'); do
+    n=0
+    for b in $(rex_blocks "$s" | jq -r --arg l "Away $1" '.blocks[]? | select(.label == $l) | .block_id'); do
+      "$REX" api call block.close "$(jq -cn --arg s "$s" --arg b "$b" '{session_id: $s, block_id: $b}')" >/dev/null 2>&1
+      n=$((n + 1))
+    done
+    [ "$n" -gt 0 ] || continue
+    [ "$(rex_blocks "$s" | jq '.blocks | length' 2>/dev/null)" != 0 ] || "$REX" kill "$s" >/dev/null 2>&1
+  done
+  return 0
+}
+
+# The sandbox that a session of the Rex server here belongs to: the one a terminal of it runs in, else the one
+# it is named after.
+session_sandbox() { # session
+  local blocks n
+  blocks=$(rex_blocks "$1")
+  n=$("$REX" api call hosts.list 2>/dev/null | jq -r --argjson b "${blocks:-null}" \
+    '[$b.blocks[]?.host | select(. != null)] as $on | [.hosts[]? | select(.id as $i | $on | index($i) != null) | .label][0] // empty' 2>/dev/null)
+  [ -n "$n" ] || n=$("$REX" api call session.list 2>/dev/null | jq -r --arg s "$1" "$JQ_PLAIN"' [.sessions[]? | select(.session_id == $s) | .label | plain][0] // empty')
+  [ -n "$n" ] && [ -f "$(session_file "$n")" ] && echo "$n"
+}
+
+# What a sandbox has open in the Rex server here, as JSON: "sessions", the ones to close, and "tabs", its
+# terminals in the order of their tabs, each with its tab's name when you gave it one and with the program that
+# was in front (which "tabs" asked while the sandbox was awake). The terminal of a sandbox that sleeps is out of
+# its tab, and its tab is the one of the note that took its place (bin/rex-sandbox-tabs.lua). A session named
+# after the sandbox with nothing but such notes in it, or with no tab at all, is closed with the others.
+away_open() { # name hostid
+  local name=$1 hid=$2 s on blocks view key part out='{"sessions":[],"tabs":[],"active":0}'
+  while read -r s on _; do
+    [ -n "$s" ] || continue
+    blocks=$(rex_blocks "$s") && [ -n "$blocks" ] || continue
+    if [ -n "$hid" ] && [ "${on:-0}" -gt 0 ]; then
+      view=$("$REX" api call session.view "$(jq -cn --arg s "$s" '{session_id: $s}')" 2>/dev/null)
+      key=$STATE/sessions/$name.${s//[^A-Za-z0-9-]/-}
+      part=$(jq -cn --argjson b "$blocks" --argjson v "${view:-null}" --arg h "$hid" \
+        --arg notes "$(cat "$key.asleep" 2>/dev/null)" --arg programs "$(cat "$key.programs" 2>/dev/null)" '
+        def pairs: [split("\n")[] | select(test("^[^ ]+ [^ ]+$")) | split(" ") | {key: .[0], value: .[1]}] | from_entries;
+        ($notes | pairs) as $note | ($programs | pairs) as $program
+        | [($v.windows // [])[] | .window_id] as $order
+        | ($b.blocks | map({key: .block_id, value: .window_id}) | from_entries) as $in
+        | [$b.blocks[] | select(.host == $h and .flavor == "com.superlogical.terminal.shell")
+            | (.window_id // $in[$note[.block_id] // ""]) as $w
+            | {block: .block_id, window: $w, rank: (if $w == null then null else ($order | index($w)) end),
+               program: ($program[.block_id] // ""),
+               label: ([($v.windows // [])[] | select(.window_id == $w) | .label | select(test("^Window [0-9a-f]{8}$") | not)][0] // "")}]
+        | sort_by(.rank == null, .rank, .block)
+        | {tabs: map({block: .block, label: .label, program: .program}),
+           active: ((map(.window) | index($v.active_window_id // "")) // 0)}' 2>/dev/null)
+      out=$(jq -cn --argjson o "$out" --argjson p "${part:-null}" --arg s "$s" \
+        '$o | .sessions += [$s] | if $p then .active = (.tabs | length) + $p.active | .tabs += $p.tabs else . end')
+    elif [ -n "$(rex_named "$name" | grep -xF "$s")" ] &&
+      printf '%s' "$blocks" | jq -e 'all(.blocks[]?; (.label // "") | test("^(Asleep|Waking|Away) "))' >/dev/null; then
+      out=$(jq -cn --argjson o "$out" --arg s "$s" '$o | .sessions += [$s]')
+    fi
+  done <<EOF
+$(rex_sessions_by_host "$name" "$hid")
+EOF
+  echo "$out"
+}
+
+# In the sandbox, for these terminals, by the names they have here: "remember.sh away" (sandbox/remember.sh),
+# which answers "away <how many it kept>", or why it kept none (BOX_SAID). A sandbox from before this has a
+# remember.sh that does not know it and answers nothing. It gets the scripts of now first.
+BOX_SAID=""
+box_away() { # name [--end] terminal...
+  local name=$1 id i
+  shift
+  id=$(field "$name" id)
+  for i in 1 2; do
+    BOX_SAID=$(provider_run "$id" 30 "bash \$HOME/.config/rex-sandbox/remember.sh away $*") || BOX_SAID=""
+    case "$BOX_SAID" in away\ *) return 0 ;; ?*) return 1 ;; esac
+    [ "$i" = 2 ] || "$SELF" refresh "$name" >/dev/null 2>&1
+  done
+  return 1
+}
+
+# Put a session away. What is open in its terminals is noted in the sandbox while it is awake (one that sleeps
+# has it noted: the watcher does so at every round). Then its tab in DONE is made, its session is closed, which
+# ends what runs in its terminals, and the sandbox is stopped. In that order: until the tab in DONE is there,
+# nothing of yours is closed. With --session it is the sandbox of that session of the Rex server here, which is
+# how the plugin puts away the one in front.
+cmd_away() {
+  local name="" session="" f id hid state open n blocks s why sid was=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --json) JSON=1 ;;
+      --session) session=${2:-}; [ $# -lt 2 ] || shift ;;
+      *) name=$1 ;;
+    esac
+    shift
+  done
+  need jq
+  use_rex && [ "$(host_tabs_probe)" = yes ] || die "putting a session away needs Rex 1.1 or later, whose app lists a sandbox's session with your others"
+  if [ -n "$session" ]; then
+    name=$(session_sandbox "$session") || die "the session in front is not a sandbox's, so there is nothing to put away"
+  fi
+  [ -n "$name" ] || die "usage: rex-sandbox away <name>"
+  have_session "$name"
+  id=$(field "$name" id)
+  f=$STATE/sessions/$name.away
+  [ ! -f "$f" ] || was=1
+  read -r state _ <<EOF
+$(provider_info "$id")
+EOF
+  [ "$state" != gone ] || die "the sandbox of $name no longer exists. Remove it with: rex-sandbox delete $name --yes"
+  hid=$("$REX" api call hosts.list 2>/dev/null | jq -r --arg l "$name" '[.hosts[]? | select(.label == $l) | .id][0] // empty')
+  open=$(away_open "$name" "$hid")
+  n=$(printf '%s' "$open" | jq '.tabs | length' 2>/dev/null)
+  # (Put away before, with nothing of it open since: what it had then is what comes back.)
+  if [ "${n:-0}" -gt 0 ] || [ -z "$was" ]; then
+    if [ "$state" = awake ] && [ "${n:-0}" -gt 0 ]; then
+      blocks=$(printf '%s' "$open" | jq -r '[.tabs[].block | select(test("^[A-Za-z0-9:_-]+$"))] | join(" ")')
+      # shellcheck disable=SC2086 # the terminals, a word each
+      box_away "$name" $blocks || die "what is open in $name could not be noted${BOX_SAID:+ ($BOX_SAID)}, so it was not put away. Try again in a moment"
+    fi
+    printf '%s' "$open" | jq -c --argjson at "$(date +%s)" '{at: $at, active: .active, tabs: .tabs}' >"$f.new" && mv "$f.new" "$f" ||
+      die "could not write $f"
+  fi
+  n=$(jq '.tabs | length' "$f" 2>/dev/null)
+  sid=$(done_add "$name" "$(jq -r '.tabs[0].program // empty' "$f" 2>/dev/null)") || {
+    [ -n "$was" ] || rm -f "$f"
+    die "$name was not put away: Rex did not make its tab in $DONE"
+  }
+  for s in $(printf '%s' "$open" | jq -r '.sessions[]?'); do
+    "$REX" kill "$s" >/dev/null 2>&1 || say "Rex did not close a session of $name ($s)"
+  done
+  rm -f "$STATE/sessions/$name".*.asleep "$STATE/sessions/$name".*.programs
+  if [ "$state" != asleep ]; then
+    # (One that is on its way to sleep, or still waking, may refuse.)
+    why=$(provider_stop "$id") || [ "$state" != awake ] ||
+      die "$name is in $DONE now, but its sandbox did not stop (${why:-the provider refused}). It stops by itself when it is idle"
+    # Forget how fresh the address is, so the next connection asks the provider and hears "asleep".
+    write_session "$name" "$id" "$(field "$name" onecli_session)" "$(field "$name" host)" "$(field "$name" port)" 0
+  fi
+  if [ -n "$JSON" ]; then
+    jq -cn --arg name "$name" --arg sid "$sid" --argjson n "${n:-0}" '{name: $name, state: "away", tabs: $n, done_session_id: $sid}'
+  else
+    echo "$name is put away, in $DONE. Bring it back with: rex-sandbox wake $name"
+  fi
+}
+
+# The note of a session that is put away, in its tab in DONE. Enter brings the session back as a row of its own
+# (cmd_back), and this tab is closed once it is (rex_back). Under the name of the program that was open, for the
+# tab's icon, as the note of a sandbox that sleeps (cmd_asleep).
+cmd_away_note() { # name [program]
+  if [ -n "${2:-}" ] && command -v perl >/dev/null 2>&1; then
+    set -m
+    (exec -a "$2" perl -e '$SIG{$_} = "IGNORE" for qw(INT TSTP); system(@ARGV); exit($? >> 8)' "$SELF" away-note "$1")
+    exit
+  fi
+  local name=${1:-} f key said="" color=32 tabs when
+  [ -n "$name" ] || die "usage: rex-sandbox away-note <name>"
+  f=$STATE/sessions/$name.away
+  trap 'printf "\033[?25h"' EXIT
+  while :; do
+    printf '\033]0;%s\007\033[H\033[2J\033[3J\033[?25l' "$name"
+    if [ ! -f "$f" ]; then
+      # Brought back by another way, or deleted, while this tab stayed.
+      printf '\n\n   \033[1m%s is not put away any more\033[0m\n\n   \033[1mEnter\033[0m  close this tab\n' "$name"
+      IFS= read -rs key
+      exit 0
+    fi
+    tabs=$(jq -r '.tabs | length | if . == 1 then "1 tab" elif . > 1 then "\(.) tabs" else empty end' "$f" 2>/dev/null)
+    when=$(jq -r '.at | strflocaltime("%e %b, %H:%M") | sub("^ +"; "")' "$f" 2>/dev/null)
+    printf '\n\n   \033[1m%s is put away\033[0m\n\n' "$name"
+    printf '   Its sandbox is asleep and costs nothing. Your files are saved.\n'
+    [ -z "$when$tabs" ] || printf '   \033[2m%s%s\033[0m\n' "${when:+Put away on $when}" "${tabs:+${when:+, with }$tabs}"
+    [ -z "$said" ] || printf '\n   \033[%sm%s\033[0m\n' "$color" "$said"
+    printf '\n   \033[1mEnter\033[0m  bring it back, with its tabs and agent conversations\n'
+    # What was typed before Enter, into a tab that looked like a terminal, is not for anyone.
+    IFS= read -rs key || exit 0
+    if said=$("$SELF" back "$name" 2>&1 >/dev/null); then
+      color=32 said="It is coming back as a row of its own: $(rex_label "$name")"
+    else
+      color=31 said=$(printf '%s' "$said" | tail -1 | sed 's/^rex-sandbox: //')
+      said=${said:-It did not come back. Try again in a moment}
+    fi
+  done
+}
+
+# Bring back a session that was put away, without waiting for its sandbox: its own session again, at once, with
+# one tab on this computer that wakes the sandbox and shows the steps (cmd_asleep, told to go). Its terminals take
+# that tab's place (rex_back). For the plugin's Open and for the note in DONE, which may not wait: Rex stops an
+# action's command after 30 seconds. "wake" brings it back too, and waits for it.
+cmd_back() {
+  local name="" a f hid s b sid="" empty="" d r door
+  for a in "$@"; do case "$a" in --json) JSON=1 ;; *) name=$a ;; esac; done
+  [ -n "$name" ] || die "usage: rex-sandbox back <name>"
+  have_session "$name"
+  f=$STATE/sessions/$name.away
+  if [ ! -f "$f" ] || ! use_rex; then
+    if [ -n "$JSON" ]; then jq -cn --arg name "$name" '{name: $name, away: false}'; else echo "$name is not put away"; fi
+    return 0
+  fi
+  need jq
+  # The note in DONE runs this, and its tab is closed here when the session turns out to be open: not a reason to
+  # stop halfway.
+  trap '' HUP
+  hid=$("$REX" api call hosts.list 2>/dev/null | jq -r --arg l "$name" '[.hosts[]? | select(.label == $l) | .id][0] // empty')
+  for s in $(rex_named "$name"); do
+    b=$(rex_blocks "$s") && [ -n "$b" ] || continue
+    if [ -n "$hid" ] && printf '%s' "$b" | jq -e --arg h "$hid" 'any(.blocks[]?; .host == $h)' >/dev/null; then
+      # Open already. With no wake of ours at work on it, it came back by another way, and that is all there is.
+      sid=$s
+      [ -d "$f.lock" ] || { rm -f "$f"; done_drop "$name"; }
+      break
+    fi
+    # Coming back already: the tab that wakes it is there.
+    printf '%s' "$b" | jq -e --arg l "Waking $name" 'any(.blocks[]?; .label == $l and .window_id != null)' >/dev/null && { sid=$s; break; }
+    [ "$(printf '%s' "$b" | jq '.blocks | length')" != 0 ] || empty=$s
+  done
+  if [ -z "$sid" ]; then
+    door=$(jq -cn --arg n "$name" --arg self "$SELF" --arg p "$(jq -r '.tabs[0].program // empty' "$f" 2>/dev/null)" --argjson env "$(own_env)" \
+      '{block: {flavor: "com.superlogical.terminal.shell", label: ("Waking " + $n), options: {shell: "none", command: [$self, "asleep", $n, $p], env: ($env + {REX_SANDBOX_TAB_GO: "1"})}}}')
+    if [ -n "$empty" ]; then
+      # One of its name with no tab left, as after a try that failed: filled again.
+      sid=$empty
+      r=$("$REX" api call session.new_window "$(jq -cn --arg s "$sid" --argjson l "$door" '{session_id: $s, layout: $l}')" 2>&1) ||
+        die "Rex did not open the session of $name: $(printf '%s' "$r" | tail -1)"
+    else
+      r=$("$REX" api call session.create "$(jq -cn --arg l "$(rex_label "$name")" --argjson d "$door" '{label: $l, initial_windows: [{layout: $d}]}')" 2>&1) ||
+        die "Rex did not open the session of $name: $(printf '%s' "$r" | tail -1)"
+      sid=$(printf '%s' "$r" | jq -r '.session_id // empty')
+      [ -n "$sid" ] || die "Rex did not open the session of $name"
+    fi
+    # Before DONE, so that the folder stays the last row.
+    d=$(done_session)
+    [ -z "$d" ] || "$REX" api call session.move "$(jq -cn --arg s "$sid" --arg d "$d" '{session_id: $s, before_session_id: $d}')" >/dev/null 2>&1
+  fi
+  "$SELF" tabs --start
+  if [ -n "$JSON" ]; then
+    jq -cn --arg name "$name" --arg sid "$sid" '{name: $name, away: true, session_id: $sid}'
+  else
+    echo "$name is coming back, as a row of its own in the Rex app"
+  fi
+}
+
+# The session of a sandbox that was put away has its tabs again, now that the sandbox is awake (cmd_wake): a
+# terminal for each one it had, in their order, each told which one it stands for, so that its folder and its
+# agent's conversation open in it (TAB_WAS, sandbox/remember.sh). With "here" the first takes the place of the
+# tab that woke it ($REX_BLOCK), in that tab's session. Else the session is made. Prints the session.
+# One at a time: a second wake beside this one gets 2, and opens a tab of its own at most. A lock of over two
+# minutes ago was left by one that was stopped halfway.
+rex_back() { # name hostid [here]
+  local f=$STATE/sessions/$1.away rc
+  [ -z "$(find "$f.lock" -maxdepth 0 -mmin +2 2>/dev/null)" ] || rmdir "$f.lock" 2>/dev/null
+  mkdir "$f.lock" 2>/dev/null || return 2
+  rex_back_tabs "$@"
+  rc=$?
+  rmdir "$f.lock" 2>/dev/null
+  return "$rc"
+}
+rex_back_tabs() { # name hostid [here]
+  local name=$1 hid=$2 here=${3:-} f=$STATE/sessions/$1.away blocks active list b label sid="" wid d i=0
+  blocks=$(jq -r '[.tabs[]?.block // empty | select(test("^[A-Za-z0-9:_-]+$"))] | join(" ")' "$f" 2>/dev/null)
+  active=$(jq -r '.active // 0' "$f" 2>/dev/null)
+  # A line per tab: its terminal and its name, divided by the character 0x1f. With none noted, one plain tab.
+  list=$(jq -r '(.tabs // []) | .[] | "\(.block // "")\u001f\((.label // "") | gsub("[[:cntrl:]]"; " "))"' "$f" 2>/dev/null)
+  [ -n "$list" ] || list=$'\037'
+  # In the sandbox, while Rex finds it again. A terminal of before can still run, when the sleep was so short
+  # that its programs went on: it is noted as it is now, and ended, for a new one stands for it.
+  if [ -n "$blocks" ]; then
+    # shellcheck disable=SC2086 # the terminals, a word each
+    box_away "$name" --end $blocks || say "what was open in $name could not be read there, so its tabs may open as plain terminals"
+  fi
+  # Rex tries a host that it lost again by a clock of its own, which took 13 to 30 seconds in our tests.
+  TAB_WAIT=45000
+  while IFS=$'\037' read -r b label; do
+    TAB_WAS=$b TAB_LABEL=$label
+    if [ "$i" -gt 0 ]; then
+      rex_open_tab "$name" "$hid" "$sid" behind >/dev/null || say "a tab of $name did not open again"
+    elif [ -n "$here" ]; then
+      rex_tab_here "$hid" || return 1
+      sid=$("$REX" api call -s "$REX_BLOCK" session.view '{}' 2>/dev/null | jq -r '.session_id // empty')
+      [ -n "$sid" ] || { say "Rex did not say which session this tab is in"; return 1; }
+      # The tab keeps its window, so the name goes to that.
+      wid=$(rex_blocks "$sid" | jq -r --arg b "$REX_BLOCK" '[.blocks[]? | select(.block_id == $b) | .window_id][0] // empty')
+      [ -z "$label" ] || [ -z "$wid" ] ||
+        "$REX" api call session.set_window_label "$(jq -cn --arg s "$sid" --arg w "$wid" --arg l "$label" '{session_id: $s, window_id: $w, label: $l}')" >/dev/null 2>&1
+    else
+      sid=$(rex_open_tab "$name" "$hid") && [ -n "$sid" ] || return 1
+    fi
+    i=$((i + 1))
+  done <<EOF
+$list
+EOF
+  TAB_WAS="" TAB_LABEL=""
+  [ -n "$sid" ] || return 1
+  # The tab that was in front is in front again.
+  if [ "${active:-0}" -gt 0 ] 2>/dev/null; then
+    wid=$("$REX" api call session.view "$(jq -cn --arg s "$sid" '{session_id: $s}')" 2>/dev/null | jq -r --argjson i "$active" '.windows[$i].window_id // empty')
+    [ -z "$wid" ] || "$REX" api call session.focus_window "$(jq -cn --arg s "$sid" --arg w "$wid" '{session_id: $s, window_id: $w}')" >/dev/null 2>&1
+  fi
+  # Before DONE, so that the folder stays the last row. Then its tab there is closed, and DONE with its last one.
+  d=$(done_session)
+  [ -z "$d" ] || "$REX" api call session.move "$(jq -cn --arg s "$sid" --arg d "$d" '{session_id: $s, before_session_id: $d}')" >/dev/null 2>&1
+  rm -f "$f"
+  done_drop "$name"
+  echo "$sid"
 }
 
 # --------------------------------------------------------------------------------------------------- tabs
 
 # The note that "tabs" puts in the place of a terminal whose sandbox fell asleep, on this computer. Enter wakes
 # the sandbox. "tabs" then gives the terminal its place back and closes this. When none of them is left,
-# a new terminal in the sandbox takes this one's place.
+# a new terminal in the sandbox takes this one's place. As the first tab of a session that comes back from DONE
+# (cmd_back, which sets REX_SANDBOX_TAB_GO) it wakes the sandbox at once, and asks for Enter only when that failed.
 cmd_asleep() { # name [program]
   # Rex gives a tab the icon of the program in front, which it knows by the name it was started under. So the note
   # runs under the name of what was open in this terminal. It has to be a job of its own, and no shell: Rex would
@@ -1198,13 +1584,13 @@ cmd_asleep() { # name [program]
   # The watcher and the note of a failed wake are not local on purpose: the exit trap reads them, and under
   # bash 3.2 (a Mac's /bin/bash) a trap that runs at exit no longer sees a function's local variables. Local,
   # the watcher was never stopped and went on after its tab, and the file was never removed.
-  local name=$1 key hid why=""
+  local name=$1 key hid why="" go=${REX_SANDBOX_TAB_GO:-}
   ASLEEP_VIEW="" ASLEEP_OUT=""
   have_session "$name"
   ASLEEP_OUT=$(mktemp "${TMPDIR:-/tmp}/rex-sandbox.XXXXXX")
   trap '[ -z "$ASLEEP_VIEW" ] || kill "$ASLEEP_VIEW" 2>/dev/null; [ -z "$ASLEEP_OUT" ] || rm -f "$ASLEEP_OUT"; printf "\033[?25h"' EXIT
   while :; do
-    asleep_note "$name" "$why"
+    if [ -n "$go" ]; then printf '\033]0;Waking %s\007\033[H\033[2J\033[3J\033[?25l\n\n   \033[1mWaking %s\033[0m\n' "$name" "$name"; else asleep_note "$name" "$why"; fi
     # Whoever wakes it, here or from another tab or the palette: the steps show in every tab of it.
     (while :; do
       wake_view "$name" && asleep_note "$name" "$why"
@@ -1212,7 +1598,7 @@ cmd_asleep() { # name [program]
     done) &
     ASLEEP_VIEW=$!
     # What was typed before Enter, into a tab that looked like a terminal, is not for anyone.
-    IFS= read -rs key || exit 0
+    if [ -n "$go" ]; then go=""; else IFS= read -rs key || exit 0; fi
     hid=$("$REX" api call hosts.list 2>/dev/null | jq -r --arg l "$name" '[.hosts[]? | select(.label == $l) | .id][0] // empty')
     # In a session of its own: this note closes as soon as its terminal is back, and the wake has more to do then.
     if [ -n "$hid" ] && "$REX" block ls -s "${REX_BLOCK:-}" --json 2>/dev/null | jq -e --arg h "$hid" 'any(.blocks[]?; .host == $h)' >/dev/null; then
@@ -1317,8 +1703,7 @@ cmd_tabs() {
   esac
   [ "$(host_tabs_probe)" = yes ] || { say "this Rex has no tabs on other hosts (Rex 1.1 or later has them)"; return 0; }
   # The settings given to this command as variables go to the terminals it opens on this computer.
-  exec "$REX" --autostart=false "do" --all --timeout 15s "$ROOT/bin/rex-sandbox-tabs.lua" "state=$STATE" "self=$SELF" "icon=$ICON" \
-    "env=$(jq -cn '$ENV | with_entries(select(.key | test("^REX_SANDBOX_[A-Z_]+$")) | select(.key | startswith("REX_SANDBOX_TAB_") | not))')"
+  exec "$REX" --autostart=false "do" --all --timeout 15s "$ROOT/bin/rex-sandbox-tabs.lua" "state=$STATE" "self=$SELF" "icon=$ICON" "env=$(own_env)"
 }
 
 # ------------------------------------------------------------------------------------------------ connect
@@ -1530,6 +1915,9 @@ case "$cmd" in
   list | ls) cmd_list "$@" ;;
   wake | open) case " $* " in *" --here "*) cmd_wake_here "${1:-}" ;; *) cmd_wake "$@" ;; esac ;;
   sleep | stop) cmd_sleep "$@" ;;
+  away) cmd_away "$@" ;;
+  back) cmd_back "$@" ;;
+  away-note) cmd_away_note "$@" ;;
   delete | rm) cmd_delete "$@" ;;
   connect) cmd_connect "$@" ;;
   state) have_session "${1:-}" && provider_info "$(field "$1" id)" | cut -d' ' -f1 ;;
@@ -1539,6 +1927,6 @@ case "$cmd" in
   paste) cmd_paste "$@" ;;
   refresh) cmd_refresh "$@" ;;
   doctor) cmd_doctor "$@" ;;
-  help | -h | --help) sed -n '2,21p' "$SELF" | sed 's/^# \{0,1\}//' ;;
+  help | -h | --help) sed -n '2,24p' "$SELF" | sed 's/^# \{0,1\}//' ;;
   *) die "unknown command $cmd. Try: rex-sandbox help" ;;
 esac
