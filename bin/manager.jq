@@ -14,7 +14,7 @@ def facts:
        text: ((.say | clean) + (if (.under // "") != "" then " · " + .under else "" end)),
        # What makes it news: what the tab says, and of the line under it only what is someone's to act on. CI that runs
        # and then is green again, under a question that stands, is the same question.
-       mark: ((.say | clean) + " " + ([(.under // "") | match("#[0-9]+ (CI is red|changes asked|approved)"; "g") | .string] | join(" ")))}];
+       mark: ((.say | clean) + " " + ([(.under // "") | match("[A-Za-z0-9_.-]*#[0-9]+ (CI is red|changes asked|approved)"; "g") | .string] | join(" ")))}];
 def seen: [facts[] | {key, value: {text: .mark, stage}}] | from_entries;
 
 # What changed since $seen and is the manager's to know: all that needs someone, all that is done, and an agent that

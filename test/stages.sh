@@ -68,6 +68,17 @@ gh='[{number: 5, url: "u", state: "OPEN", isDraft: false, reviewRequests: [], re
   commits: [{authors: [{login: "me"}]}, {authors: [{login: "guy"}]}]}]'
 is "what gh answers: a check that still runs, and a push that was not yours" "$gh | pulls(\"me\"; \"o/r\"; \"b\"; \"/h\") | .[0] | \"\\(.ci) \\(.by)\"" 'running guy'
 is "your own push is not news" "$gh | pulls(\"guy\"; \"o/r\"; \"b\"; \"/h\") | .[0].by | tostring" 'null'
+ci() { is "$1" "[{number: 5, url: \"u\", state: \"OPEN\", statusCheckRollup: $2}] | pulls(\"me\"; \"o/r\"; \"b\"; \"/h\") | .[0].ci" "$3"; }
+ci "a check that was cancelled is not green" '[{conclusion: "SUCCESS"}, {conclusion: "CANCELLED"}]' red
+ci "nor is an answer that is not known here" '[{conclusion: "SOMETHING_NEW"}]' red
+ci "one that was skipped is, and so is a plain status" '[{conclusion: "SKIPPED"}, {conclusion: "NEUTRAL"}, {state: "SUCCESS"}]' green
+ci "one that failed counts before one that still runs" '[{conclusion: "FAILURE"}, {conclusion: ""}]' red
+two='[(P(5; "/h") | .url = "uA" | .of = ["acme/shop", "b"]), (P(5; "/h") | .url = "uB" | .of = ["acme/cart", "b"]), P(6; "/h")]'
+is "the same number in two repositories: each has its name and its own link" \
+  "[B([T(\"a\"; \"/h\")]; [A(\"a\"; \"ok\"; false; null)]; $two) | box | .since = 0] | (.[0].tabs[0].say) + \" => \" + (board(0; 160; 40).urls | join(\",\"))" \
+  '✅ shop#5 cart#5 #6 ready => uA,uB,u6'
+is "what an agent says cannot steer the terminal it is shown in" \
+  'B([T("a"; "/h")]; [A("a"; "Go \u001b[2J\u001b]8;;http://x\u0007on\u009b1A?"; false; null)]; []) | box | .tabs[0].say' '❓ Go [2J]8;;http://xon1A?'
 
 is "a teammate has it in hand: in review, though nobody was asked" \
   'B([T("a"; "/h")]; [A("a"; "ok"; false; null)]; [(P(5; "/h") | .by = "guy" | .with = "guy"), (P(6; "/h") | .with = "ann")]) | box | show' \

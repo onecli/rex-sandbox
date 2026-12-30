@@ -15,6 +15,7 @@
 -- Nothing here wakes a sandbox by itself. "rex-sandbox tabs" runs this script, with these arguments:
 --
 --   state=<rex-sandbox's folder>  self=<the rex-sandbox command>  env=<its REX_SANDBOX_* variables, as JSON>
+--   stages=<the folder of the stages of this Rex server (bin/stages.sh)>
 --   icon=<the mark before a sandbox's session name, or nothing>
 --
 -- It ends by itself once the server has had no sandbox's session at two looks in a row, a minute apart (one
@@ -360,7 +361,7 @@ rex.on("block_availability_changed", function(ctx) look_at(ctx.session_id) end)
 -- The stages in the sidebar (bin/stages.sh), when they are on: a round every 20 seconds, one at a time.
 local staging = false
 rex.every(20, function()
-  local f = io.open(STATE .. "/stages/on", "r")
+  local f = io.open((rex.args.stages or "") .. "/on", "r")
   if not f then return end
   f:close()
   if staging then return end

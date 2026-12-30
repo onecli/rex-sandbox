@@ -11,6 +11,9 @@
 
 def stages: ["needs", "working", "waiting", "done", "unknown"];
 def cut($n): if length > $n then .[:$n - 1] + "…" else . end;
+# What a sandbox says is shown in a terminal here. Without control characters it is words, and cannot move the cursor,
+# hide a line or make a link.
+def clean: [explode[] | select(. >= 32 and (. < 127 or . > 159))] | implode;
 
 # ---- what an answer leaves to you
 
@@ -36,8 +39,10 @@ def question:
 def pulls($me; $repo; $branch; $dir):
   [.[] | {number, url, state, draft: .isDraft, asked: ((.reviewRequests // []) | length), review: (.reviewDecision // ""),
     ci: ([(.statusCheckRollup // [])[] | (.conclusion // "") as $c | if $c != "" then $c else (.state // "") end]
-      | if any(.[]; . == "FAILURE" or . == "ERROR" or . == "TIMED_OUT") then "red"
-        elif any(.[]; . == "" or . == "PENDING" or . == "IN_PROGRESS" or . == "QUEUED" or . == "EXPECTED") then "running" else "green" end),
+      | if any(.[]; . == "" or . == "PENDING" or . == "IN_PROGRESS" or . == "QUEUED" or . == "EXPECTED" or . == "WAITING" or . == "REQUESTED") and
+          (any(.[]; . == "FAILURE" or . == "ERROR" or . == "TIMED_OUT") | not) then "running"
+        # Only what is known to be good is green: a check that was cancelled, or an answer not known here, is not.
+        elif all(.[]; . == "SUCCESS" or . == "NEUTRAL" or . == "SKIPPED") then "green" else "red" end),
     by: (((.commits // []) | last | .authors // [] | first | .login // "") | if . == "" or . == $me then null else . end),
     with: (((.commits // []) | last // {}) as $c | ($c.authors // [] | first | .login // "") as $by
       | if $me == "" or (.author.login // "") != $me then null
@@ -48,7 +53,10 @@ def pulls($me; $repo; $branch; $dir):
             | .author.login] | last end),
     of: [$repo, $branch], dir: $dir}];
 
-def pr: "#\(.number)";
+# How one is named: by its number, and by its repository too when the sandbox has another of that number ("tagged").
+def pr: .tag // "#\(.number)";
+def tagged: . as $all | map(. as $p | if any($all[]; .number == $p.number and .url != $p.url)
+  then .tag = ((.of[0] // "" | split("/") | last // "") + "#\(.number)") else . end);
 def held: .asked > 0 or (.with != null and (.draft | not));
 def review: "in review" + (if .with and .by == null then " by " + .with else "" end);
 def why: if .ci == "running" then "CI running" elif held then review else "draft" end;
@@ -64,7 +72,7 @@ def tab($agent; $prs; $helpers):
   | ([$open[] | select(.review == "APPROVED" and .ci == "green" and (.draft | not))] | first) as $approved
   # Green, not a draft, and nobody else has it in hand: it waits for you, not for a review.
   | [$open[] | select(.ci == "green" and (.draft | not) and (held | not))] as $ready
-  | ([$open[] | select(. as $p | any($ready[]; .number == $p.number) | not)] | map("\(pr) \(why)") | join(", ")) as $rest
+  | ([$open[] | select(. as $p | any($ready[]; .url == $p.url) | not)] | map("\(pr) \(why)") | join(", ")) as $rest
   | (if $agent and ($agent.busy | not) then $agent.asks // ($agent.last | question) else null end) as $asks
   | if $asks then {stage: "needs", rank: 0, say: "❓ \($asks)", state: "blocked:kind=question"}
     elif $agent.busy then {stage: "working", rank: 0, say: "⏳ at work\(if $helpers > 0 then ", " + $helped else "" end)", state: "working"}
@@ -79,7 +87,7 @@ def tab($agent; $prs; $helpers):
     elif $prs != [] then ([$prs[] | select(.state == "MERGED")] + $prs | first) as $p
       | {stage: "done", rank: 0, say: "🏁 \($p | pr) \($p.state | ascii_downcase)", state: "idle"}
     elif $agent and ($agent.last // "") != "" then {stage: "needs", rank: 2, say: "👀 finished, have a look", state: "idle"}
-    else {stage: "unknown", rank: 0, say: "nothing started yet", state: "idle"} end;
+    else {stage: "unknown", rank: 0, say: "nothing started yet", state: "idle"} end | .say |= clean;
 
 # The open pull requests, for the board's line under a tab whose own words do not name them all.
 def under($prs):
@@ -117,7 +125,8 @@ def told:
 # ---- a sandbox
 
 def box:
-  . as $in
+  .prs = ((.prs // []) | tagged)
+  | . as $in
   | [.blocks[] | select(.host and .window_id)] as $here
   | ([.blocks[] | select(.window_id)] | first | .window_id // null) as $first
   # Asleep, its terminals are out of their tabs and notes have their places: what was seen last still names the tabs.
@@ -148,7 +157,7 @@ def box:
       | if $in.awake then . else .state = null | .say += " (asleep)" end)
   | sort_by((.stage as $s | stages | index($s)), .rank)
   | {name: $in.name, stage: .[0].stage, rank: .[0].rank, tabs: .,
-     links: ([($in.prs // [])[] | {key: (.number | tostring), value: .url}] | from_entries),
+     links: ([($in.prs // [])[] | {key: pr, value: .url}] | from_entries),
      # For when it sleeps: which tab is whose, and what an agent had told Rex.
      seen: (if $in.seen then $in.seen + {tabs: (if $in.awake then [$mine[] | . + {told: (if .kind == "jcode" then null else $who[.sid] end)}] else $in.seen.tabs // [] end)} else null end)};
 
@@ -171,12 +180,15 @@ def wrap($room; $most; $words; $style; $to):
   # One word that is wider than the window is cut, and so is what comes after the last line.
   | map(if width > $room then [{s: ([.[].s] | add | cut($room - 1)), style: $style, to: $to}] else . end)
   | if length > $most then .[:$most] | .[-1] |= (([.[].s] | add) as $s | [{s: (if ($s | cols) + 1 >= $room then $s[:$room - 3] else $s end + "…"), style: $style, to: $to}]) else . end;
+# The name of a pull request in a text, as its link is kept under: "#5", or "shop#5" when there are two of that number.
+def refs: [match("[A-Za-z0-9_.-]*#[0-9]+"; "g") | .string];
+def linked($links): $links[.] // $links["#" + (split("#") | last)];
 def words($links; $urls; $style; $to):
-  [split(" ")[] | . as $w | (capture("^(?<a>[^#]*)#(?<n>[0-9]+)(?<z>.*)$") // null) as $m
-    | if $m == null or $links[$m.n] == null then [{s: $w, style: $style, to: $to}]
-      else $links[$m.n] as $u | ($urls | index($u)) as $i
+  [split(" ")[] | . as $w | (refs | first) as $n | (if $n then $n | linked($links) else null end) as $u
+    | if $u == null then [{s: $w, style: $style, to: $to}]
+      else ($w | split($n)) as $around | {a: $around[0], z: ($around[1:] | join($n))} as $m | ($urls | index($u)) as $i
         | [(if $i then {s: "[\($i + 1)] ", style: "2", to: {url: $u}} else empty end), (if $m.a != "" then {s: $m.a, style: $style, to: $to} else empty end),
-           {s: "#\($m.n)", style: "4", to: {url: $u}}, (if $m.z != "" then {s: $m.z, style: $style, to: $to} else empty end)] end];
+           {s: $n, style: "4", to: {url: $u}}, (if $m.z != "" then {s: $m.z, style: $style, to: $to} else empty end)] end];
 
 # The table, from all sandboxes, for a window of <columns> by <rows>: {text, urls, hits}. "urls" are what the keys 1 to 9
 # open, and "hits" where a click goes: {row, from, to, url} or {row, from, to, session, window}.
@@ -186,14 +198,13 @@ def words($links; $urls; $style; $to):
 # $told is what the manager last told the agent of each sandbox, by its name: {at, text}.
 def board($now; $columns; $rows; $told):
   def head: {needs: ["1;33", "🟠 NEEDS YOU"], working: ["1;36", "🔵 WORKING"], waiting: ["1;34", "⚪ WAITING"], done: ["1;32", "🟢 DONE"], unknown: ["2", "⚫ NOT KNOWN"]}[.];
-  def numbers: [match("#([0-9]+)"; "g") | .captures[0].string];
   . as $all
   | ($columns >= 90) as $wide
   | (if $wide then 2 else 1 end) as $edge
   | (([$all[].name | length] | max // 0) + 6 | if . < 24 then 24 elif . > 36 then 36 else . end) as $left
   | (if $wide then $edge + 2 + $left else $edge + 3 end) as $in
   | ([$columns - $in - 2, 100] | min | if . < 12 then 12 else . end) as $room
-  | (reduce ($all[] | .links as $l | .tabs[] | .say, (.under // "") | numbers[] | $l[.] // empty) as $u ([];
+  | (reduce ($all[] | .links as $l | .tabs[] | .say, (.under // "") | refs[] | linked($l) // empty) as $u ([];
       if index($u) then . else . + [$u] end) | .[:9]) as $urls
   # What a tab says: its mark, then its words beside the mark, then its pull requests, each on its own when it is narrow.
   | def said($x; $first):

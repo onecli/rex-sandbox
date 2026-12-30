@@ -9,7 +9,7 @@ fail() { printf 'FAIL (%s)\n  got  %s\n  want %s\n' "$1" "$2" "$3"; exit 1; }
 T=$(mktemp -d "${TMPDIR:-/tmp}/rex-sandbox-test.XXXXXX")
 trap 'rm -rf "$T"' EXIT
 export T
-mkdir -p "$T/bin" "$T/state/sessions" "$T/state/stages"
+mkdir -p "$T/bin" "$T/state/sessions"
 cat >"$T/bin/rex" <<'EOF'
 #!/bin/bash
 # Its sessions are in $T/rex.json. What is sent, split or made lands in $T/calls.
@@ -63,6 +63,10 @@ as() {
     SELF=/self
     '"$1" >"$T/out" 2>"$T/err"
 }
+# The folder of the board, which each Rex server has of its own.
+as 'echo "$ST"'
+D=$(cat "$T/out")
+mkdir -p "$D"
 calls() { [ ! -f "$T/calls" ] || tr '\n' ',' <"$T/calls"; rm -f "$T/calls"; }
 is() { [ "$2" = "$3" ] || fail "$1" "$2" "$3"; echo "ok ($1)"; }
 has() { case "$2" in *"$3"*) echo "ok ($1)" ;; *) fail "$1" "$2" "$3" ;; esac; }
@@ -70,7 +74,7 @@ M=$T/state/manager
 # board <jq that answers the list>: with tab(<window>; <stage>; <say>) and box(<name>; <session>; <tabs>)
 board() {
   jq -cn 'def tab($w; $st; $say): {window: $w, tty: "pts/0", kind: "jcode", stage: $st, rank: 0, say: $say, state: "idle", under: ""};
-    def box($n; $s; $tabs): {name: $n, stage: $tabs[0].stage, rank: 0, tabs: $tabs, links: {}, session: $s, since: 0}; '"$1" >"$T/state/stages/board.json"
+    def box($n; $s; $tabs): {name: $n, stage: $tabs[0].stage, rank: 0, tabs: $tabs, links: {}, session: $s, since: 0}; '"$1" >"$D/board.json"
 }
 old() { perl -e 'utime time - 600, time - 600, @ARGV' "$1"; }
 cat >"$T/rex.json" <<'EOF'
@@ -78,7 +82,7 @@ cat >"$T/rex.json" <<'EOF'
   {"session_id": "sa", "label": "⛵ api", "blocks": [{"block_id": "ba", "window_id": "window:aaaa", "host": "h1"}]},
   {"session_id": "sb", "label": "⛵ web", "blocks": [{"block_id": "b1", "window_id": "window:1111", "host": "h2"}, {"block_id": "b2", "window_id": "window:2222", "host": "h2"}]}]}
 EOF
-: >"$T/state/stages/on"
+: >"$D/on"
 
 # ---- what is news
 board '[box("api"; "sa"; [tab("window:aaaa"; "working"; "⏳ at work")]),
@@ -187,7 +191,7 @@ as 'manager_round'
 is "only your instructions were closed: they are back, and the agent is the same" "$(calls)" "split above agent: /self manager --show,"
 # Beside the board, in the session Sandboxes (the board's shown.json says which that is).
 jq '.sessions += [{session_id: "home", "label": "Sandboxes", blocks: [{block_id: "table", window_id: "wt", "label": "Board"}]}]' "$T/rex.json" >"$T/x" && mv "$T/x" "$T/rex.json"
-echo '{"heads": {"board": "home"}}' >"$T/state/stages/shown.json"
+echo '{"heads": {"board": "home"}}' >"$D/shown.json"
 as 'cmd_manager on'
 is "open somewhere else: its tab moves beside the board, and the agent is the same" "$(calls) $(cat "$M/tab")" "move wm to home, home agent view"
 as 'cmd_manager on'
@@ -216,7 +220,7 @@ is "but for what cannot wait" "$(calls)" "send sb b1: one more thing,"
 as 'cmd_tell old "the first"'
 has "one that sleeps is not woken" "$(cat "$T/err")" "old is asleep"
 jq '(.sessions[] | select(.session_id == "sa") | .blocks) = [{block_id: "side", window_id: "window:aaaa", host: "h1"}, {block_id: "ba", window_id: "window:aaaa", host: "h1"}]' "$T/rex.json" >"$T/x" && mv "$T/x" "$T/rex.json"
-jq '.[0].tabs[0].block = "ba"' "$T/state/stages/board.json" >"$T/x" && mv "$T/x" "$T/state/stages/board.json"
+jq '.[0].tabs[0].block = "ba"' "$D/board.json" >"$T/x" && mv "$T/x" "$D/board.json"
 as 'cmd_look api'
 is "a tab with another pane of the sandbox beside the agent: the agent's own terminal" "$(cat "$T/out")" "the screen of ba"
 jq '(.sessions[] | select(.session_id == "sa") | .blocks) |= map(select(.block_id == "ba"))' "$T/rex.json" >"$T/x" && mv "$T/x" "$T/rex.json"

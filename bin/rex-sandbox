@@ -1288,11 +1288,12 @@ wake_view() { # name
 # let go by the system when it ends, so a crash leaves nothing to clean up).
 # The server is known by the address it gives itself: a command that Rex starts has it in REX_SERVER and one from
 # your shell does not, and two that run for one server would do everything twice.
-tabs_lockfile() {
+server_key() {
   local at
   at=$("$REX" --autostart=false whoami --json 2>/dev/null | jq -r '.endpoint // empty' 2>/dev/null)
-  echo "$STATE/tabs.$(printf '%s' "${at:-${REX_SERVER:-default}}" | cksum | cut -d' ' -f1).lock"
+  printf '%s' "${at:-${REX_SERVER:-default}}" | cksum | cut -d' ' -f1
 }
+tabs_lockfile() { echo "$STATE/tabs.$(server_key).lock"; }
 tabs_running() {
   perl -MFcntl=:flock -e 'open(my $f, ">>", shift) or exit 1; exit(flock($f, LOCK_EX | LOCK_NB) ? 1 : 0)' "$(tabs_lockfile)"
 }
@@ -1320,7 +1321,7 @@ cmd_tabs() {
   esac
   [ "$(host_tabs_probe)" = yes ] || { say "this Rex has no tabs on other hosts (Rex 1.1 or later has them)"; return 0; }
   # The settings given to this command as variables go to the terminals it opens on this computer.
-  exec "$REX" --autostart=false "do" --all --timeout 15s "$ROOT/bin/rex-sandbox-tabs.lua" "state=$STATE" "self=$SELF" "icon=$ICON" \
+  exec "$REX" --autostart=false "do" --all --timeout 15s "$ROOT/bin/rex-sandbox-tabs.lua" "state=$STATE" "stages=$STATE/stages/$(server_key)" "self=$SELF" "icon=$ICON" \
     "env=$(jq -cn '$ENV | with_entries(select(.key | test("^REX_SANDBOX_[A-Z_]+$")) | select(.key | startswith("REX_SANDBOX_TAB_") | not))')"
 }
 

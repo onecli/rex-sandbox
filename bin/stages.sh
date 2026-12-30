@@ -11,7 +11,8 @@
 # The rules are in stages.jq, and what is read in a sandbox in sandbox/agents.sh. Nothing here wakes a sandbox: one
 # that sleeps is shown as it was last seen. Nothing here closes a session that it did not make, or renames one:
 # rex-sandbox finds a sandbox's session by its name. A tab that you named yourself keeps your name.
-ST=$STATE/stages
+# A folder for each Rex server: the sessions, their order and what was changed are of one.
+ST=$STATE/stages/$(server_key)
 SHELL_FLAVOR=com.superlogical.terminal.shell
 stage_head() {
   case "$1" in
@@ -115,6 +116,8 @@ EOF
 stage_round() {
   local shown now sid win say key was set cur stage id want have used="" name tty state
   stage_all || return 1
+  # Turned off meanwhile (looking takes a few seconds): nothing is changed any more.
+  [ -e "$ST/on" ] || return 0
   shown=$(cat "$ST/shown.json" 2>/dev/null)
   now=$(api session.list) || return 1
   [ -n "$shown" ] || shown=$(jq -c '{order: [.sessions[].session_id], heads: {}, tabs: {}, told: {}}' <<<"$now")
@@ -136,7 +139,8 @@ stage_round() {
         [[ $have =~ ^Window\ [0-9a-f]{8}$ ]] || continue
         shown=$(jq -c --arg k "$key" --arg w "$have" '.tabs[$k] = {was: $w}' <<<"$shown")
       fi
-      [ "$have" = "$say" ] || api session.set_window_label "$(jq -cn --arg s "$sid" --arg w "$win" --arg l "$say" '{session_id: $s, window_id: $w, label: $l}')" >/dev/null
+      # (Noted only when Rex did it. Else the old name would be taken for one that you gave.)
+      [ "$have" = "$say" ] || api session.set_window_label "$(jq -cn --arg s "$sid" --arg w "$win" --arg l "$say" '{session_id: $s, window_id: $w, label: $l}')" >/dev/null || continue
       shown=$(jq -c --arg k "$key" --arg l "$say" '.tabs[$k].set = $l' <<<"$shown")
     done <<EOF
 $(jq -r --arg s "$sid" "$(rules)"'.[] | select(.session == $s) | .tabs[] | select(.window) | [.window, (.say | cut(48))] | join("\u001f")' "$ST/board.json")
@@ -221,8 +225,15 @@ stage_drop() { # session
 }
 
 stage_off() {
-  local shown key was set id cur
+  local shown key was set id cur own i
   rm -f "$ST/on"
+  # A round that is under way ends first, or it would make the headings again. A lock that was left is taken over after
+  # two minutes, which "find" counts as three on Linux (whole minutes, more than two), so this waits longer than that.
+  for i in $(seq 1 200); do
+    ! stage_lock || break
+    [ "$i" -lt 200 ] || die "another round does not end. Try again in a moment"
+    sleep 1
+  done
   shown=$(cat "$ST/shown.json" 2>/dev/null) || { echo "stages are off"; return 0; }
   while IFS=$'\037' read -r key was set; do
     [ -n "$key" ] || continue
