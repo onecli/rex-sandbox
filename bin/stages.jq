@@ -11,6 +11,9 @@
 
 def stages: ["needs", "working", "waiting", "done", "unknown"];
 def cut($n): if length > $n then .[:$n - 1] + "…" else . end;
+# What a sandbox says is shown in a terminal here. Without control characters it is words, and cannot move the cursor,
+# hide a line or make a link.
+def clean: [explode[] | select(. >= 32 and (. < 127 or . > 159))] | implode;
 
 # ---- what an answer leaves to you
 
@@ -35,12 +38,17 @@ def question:
 def pulls($me; $repo; $branch; $dir):
   [.[] | {number, url, state, draft: .isDraft, asked: ((.reviewRequests // []) | length), review: (.reviewDecision // ""),
     ci: ([(.statusCheckRollup // [])[] | (.conclusion // "") as $c | if $c != "" then $c else (.state // "") end]
-      | if any(.[]; . == "FAILURE" or . == "ERROR" or . == "TIMED_OUT") then "red"
-        elif any(.[]; . == "" or . == "PENDING" or . == "IN_PROGRESS" or . == "QUEUED" or . == "EXPECTED") then "running" else "green" end),
+      | if any(.[]; . == "" or . == "PENDING" or . == "IN_PROGRESS" or . == "QUEUED" or . == "EXPECTED" or . == "WAITING" or . == "REQUESTED") and
+          (any(.[]; . == "FAILURE" or . == "ERROR" or . == "TIMED_OUT") | not) then "running"
+        # Only what is known to be good is green: a check that was cancelled, or an answer not known here, is not.
+        elif all(.[]; . == "SUCCESS" or . == "NEUTRAL" or . == "SKIPPED") then "green" else "red" end),
     by: (((.commits // []) | last | .authors // [] | first | .login // "") | if . == "" or . == $me then null else . end),
     of: [$repo, $branch], dir: $dir}];
 
-def pr: "#\(.number)";
+# How one is named: by its number, and by its repository too when the sandbox has another of that number ("tagged").
+def pr: .tag // "#\(.number)";
+def tagged: . as $all | map(. as $p | if any($all[]; .number == $p.number and .url != $p.url)
+  then .tag = ((.of[0] // "" | split("/") | last // "") + "#\(.number)") else . end);
 def why: if .ci == "running" then "CI running" elif .asked > 0 then "in review" else "draft" end;
 def pushed: [.[] | select(.by) | .by] | unique | if length > 0 then " (" + join(", ") + " pushed)" else "" end;
 
@@ -54,7 +62,7 @@ def tab($agent; $prs; $helpers):
   | ([$open[] | select(.review == "APPROVED" and .ci == "green" and (.draft | not))] | first) as $approved
   # Green, not a draft, and nobody was asked to look: it waits for you, not for a review.
   | [$open[] | select(.ci == "green" and (.draft | not) and .asked == 0)] as $ready
-  | ([$open[] | select(. as $p | any($ready[]; .number == $p.number) | not)] | map("\(pr) \(why)") | join(", ")) as $rest
+  | ([$open[] | select(. as $p | any($ready[]; .url == $p.url) | not)] | map("\(pr) \(why)") | join(", ")) as $rest
   | (if $agent and ($agent.busy | not) then $agent.asks // ($agent.last | question) else null end) as $asks
   | if $asks then {stage: "needs", rank: 0, say: "❓ \($asks)", state: "blocked:kind=question"}
     elif $agent.busy then {stage: "working", rank: 0, say: "⏳ at work\(if $helpers > 0 then ", " + $helped else "" end)", state: "working"}
@@ -69,7 +77,7 @@ def tab($agent; $prs; $helpers):
     elif $prs != [] then ([$prs[] | select(.state == "MERGED")] + $prs | first) as $p
       | {stage: "done", rank: 0, say: "🏁 \($p | pr) \($p.state | ascii_downcase)", state: "idle"}
     elif $agent and ($agent.last // "") != "" then {stage: "needs", rank: 2, say: "👀 finished, have a look", state: "idle"}
-    else {stage: "unknown", rank: 0, say: "nothing started yet", state: "idle"} end;
+    else {stage: "unknown", rank: 0, say: "nothing started yet", state: "idle"} end | .say |= clean;
 
 # The open pull requests, for the board's line under a tab whose own words do not name them all.
 def under($prs):
@@ -107,7 +115,8 @@ def told:
 # ---- a sandbox
 
 def box:
-  . as $in
+  .prs = ((.prs // []) | tagged)
+  | . as $in
   | [.blocks[] | select(.host and .window_id)] as $here
   | ([.blocks[] | select(.window_id)] | first | .window_id // null) as $first
   # Asleep, its terminals are out of their tabs and notes have their places: what was seen last still names the tabs.
@@ -138,7 +147,7 @@ def box:
       | if $in.awake then . else .state = null | .say += " (asleep)" end)
   | sort_by((.stage as $s | stages | index($s)), .rank)
   | {name: $in.name, stage: .[0].stage, rank: .[0].rank, tabs: .,
-     links: ([($in.prs // [])[] | {key: (.number | tostring), value: .url}] | from_entries),
+     links: ([($in.prs // [])[] | {key: pr, value: .url}] | from_entries),
      # For when it sleeps: which tab is whose, and what an agent had told Rex.
      seen: (if $in.seen then $in.seen + {tabs: (if $in.awake then [$mine[] | . + {told: (if .kind == "jcode" then null else $who[.sid] end)}] else $in.seen.tabs // [] end)} else null end)};
 
@@ -146,7 +155,7 @@ def box:
 
 # The table, from all sandboxes: {text, urls}. A pull request's number is a link, and the key before it opens it too.
 def board($now; $width):
-  def numbers: [match("#([0-9]+)"; "g") | .captures[0].string];
+  def numbers: [match("[A-Za-z0-9_.-]*#[0-9]+"; "g") | .string];
   def head: {needs: "\u001b[1;33m  🟠 NEEDS YOU", working: "\u001b[1;36m  🔵 WORKING", waiting: "\u001b[1;34m  ⚪ WAITING",
     done: "\u001b[1;32m  🟢 DONE", unknown: "\u001b[2m  ⚫ NOT KNOWN"}[.] + "\u001b[0m";
   . as $all
@@ -154,9 +163,9 @@ def board($now; $width):
       if index($u) then . else . + [$u] end) | .[:9]) as $urls
   # Cut before the keys are put in, with room left for them.
   | def linked($l; $room): (numbers | length) as $n | cut([$room - 4 * $n, 20] | max)
-      | gsub("#(?<n>[0-9]+)"; .n as $n | $l[$n] as $u | if $u == null then "#" + $n else
+      | gsub("(?<n>[A-Za-z0-9_.-]*#[0-9]+)"; .n as $n | $l[$n] as $u | if $u == null then $n else
           ($urls | index($u)) as $i | (if $i == null then "" else "\u001b[2m[\($i + 1)]\u001b[22m " end)
-          + "\u001b]8;;\($u)\u001b\\\u001b[4m#\($n)\u001b[24m\u001b]8;;\u001b\\" end);
+          + "\u001b]8;;\($u)\u001b\\\u001b[4m\($n)\u001b[24m\u001b]8;;\u001b\\" end);
   [stages[] as $s | [$all[] | select(.stage == $s)] | select(. != []) | "", ($s | head), (.[] | . as $x | .tabs | to_entries[]
       # (The boat is one character and two columns wide.)
       | (if .key == 0 then "⛵ " + $x.name else "" end) as $n

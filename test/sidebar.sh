@@ -19,11 +19,13 @@ said() { echo "$*" >>"$T/calls"; }
 [ "$1" != --autostart=false ] || shift
 case "$1 $2" in
   "window new") echo "--host HOST"; exit 0 ;;
+  "whoami --json") echo '{"endpoint": "unix:///one"}'; exit 0 ;;
   "api describe") echo '{"host": 1}'; exit 0 ;;
   "api call") shift 2 ;;
   *) echo "the pretend rex does not know: $*" >&2; exit 1 ;;
 esac
 m=$1 a=${2:-"{}"}
+[ "$m" != "$(cat "$T/refuse" 2>/dev/null)" ] || { echo "Error: refused"; exit 1; }
 of='def of($a): .sessions[] | select(.session_id == $a.session_id);'
 case "$m" in
   session.list) jq -c '{sessions: [.sessions[] | {session_id: .session_id, "label": .label}]}' "$J" ;;
@@ -39,7 +41,7 @@ case "$m" in
   session.new_window)
     w=$(next w)
     said "tab $(printf '%s' "$a" | jq -r '.window_label + ": " + (.layout.block.options.command[1:] | join(" "))')"
-    put --argjson a "$a" --arg w "$w" '(.sessions[] | select(.session_id == $a.session_id)) |= (.windows += [{window_id: $w, "label": $a.window_label}] | .blocks += [{block_id: "b\($w)", window_id: $w}])'
+    put --argjson a "$a" --arg w "$w" '(.sessions[] | select(.session_id == $a.session_id)) |= (.windows += [{window_id: $w, "label": $a.window_label}] | .blocks += [{block_id: "b\($w)", window_id: $w, "label": $a.layout.block.label}])'
     ;;
   session.set_window_label)
     said "name $(printf '%s' "$a" | jq -r .label)"
@@ -48,6 +50,11 @@ case "$m" in
   session.move)
     said move
     put --argjson a "$a" '(.sessions | map(select(.session_id == $a.session_id))) as $x | .sessions |= map(select(.session_id != $a.session_id)) + $x'
+    ;;
+  block.close)
+    said "close a terminal"
+    put --argjson a "$a" '(.sessions[] | select(.session_id == $a.session_id)) |= (([.blocks[] | select(.block_id == $a.block_id) | .window_id][0]) as $w
+      | .blocks |= map(select(.block_id != $a.block_id)) | .windows |= map(select(.window_id != $w)))'
     ;;
   session.destroy)
     said "close $(jq -r --argjson a "$a" "$of"'of($a) | .label' "$J")"
@@ -109,6 +116,27 @@ echo '[{"name": "api", "state": "awake"}, {"name": "web", "state": "awake"}, {"n
 echo '[]' >"$T/prs"
 jcode api true ""
 jcode web false "Which one?"
+as 'echo "$ST"'
+D=$(cat "$T/out")
+case "$D" in "$T/state/stages/"[0-9]*) ;; *) fail "a folder for this Rex server" "$D $(cat "$T/err")" "$T/state/stages/<number>" ;; esac
+
+# Rex refuses to name a tab, once.
+echo session.set_window_label >"$T/refuse"
+as 'cmd_stages on' || fail on "$(cat "$T/err")" "exit 0"
+has "a refused name" '⛵ web [Window 0000000b]'
+rm -f "$T/refuse"
+calls >/dev/null
+as 'cmd_stages off'
+as 'cmd_stages on' || fail on "$(cat "$T/err")" "exit 0"
+as 'cmd_stages off'
+echo session.set_window_label >"$T/refuse"
+as 'cmd_stages on'
+rm -f "$T/refuse"
+as 'cmd_stages --round'
+has "a refused name" '⛵ web [❓ Which one?]'
+echo "ok (a name that Rex refused once is given a round later)"
+as 'cmd_stages off'
+calls >/dev/null
 
 as 'cmd_stages on' || fail on "$(cat "$T/err")" "exit 0"
 sees "on" 'mine [Window 00000000] / Board [All sandboxes] / 🟠 NEEDS YOU / ⛵ web [❓ Which one?] / 🔵 WORKING / ⛵ api [⏳ at work] / ⚫ NOT KNOWN / ⛵ old 💤 [not looked at yet (asleep)]'
@@ -157,13 +185,13 @@ fresh 'rm -f "$ST/lock"' 200 '⚠️  Not updated for 3 min, this may be out of 
 echo "ok (the board says how old it is, when it is looked at next, and when no round came for long)"
 
 jcode web false "Is this new?"
-: >"$T/state/stages/lock"
+: >"$D/lock"
 as 'cmd_stages --round'
 has "two rounds at once" '⛵ web [✅ #5 ready (guy pushed)]'
-touch -t 202001010000 "$T/state/stages/lock"
+touch -t 202001010000 "$D/lock"
 as 'cmd_stages --round'
 has "a round that was killed" '⛵ web [❓ Is this new?]'
-[ ! -e "$T/state/stages/lock" ] || fail "the lock" "still there" "given back"
+[ ! -e "$D/lock" ] || fail "the lock" "still there" "given back"
 echo "ok (one round at a time, and one that was killed does not stop them for good)"
 
 # The board itself, in a terminal of its own, with nobody at the keys.
@@ -186,3 +214,25 @@ got=$(calls)
 [ -z "$got" ] || fail "a round when off" "$got" "no call"
 [ ! -e "$T/woken" ] || fail "asleep" "$(cat "$T/woken")" "never reached"
 echo "ok (off is off, and the sandbox that sleeps was never reached)"
+
+# Turned off while a round looks: that round changes nothing any more. And off waits for one that is under way.
+as 'cmd_stages on'
+as 'cmd_stages off'
+before=$(side)
+calls >/dev/null
+as ': >"$ST/on"; stage_all() { rm -f "$ST/on"; }; cmd_stages --round'
+got=$(calls)
+[ -z "$got" ] && [ "$(side)" = "$before" ] || fail "turned off during a round" "$got $(side)" "$before"
+as 'cmd_stages on'
+: >"$D/lock"
+(sleep 2; rm -f "$D/lock") &
+as 'cmd_stages off' || fail "off, with a round under way" "$(cat "$T/err")" "exit 0"
+sees "off, with a round under way" "$before"
+echo "ok (turned off while a round is under way: it waits for it, and nothing comes back)"
+
+# A tab of yours beside the board.
+as 'cmd_stages on'
+change '(.sessions[] | select(.label == "Board")) |= (.windows += [{window_id: "wy", "label": "mine too"}] | .blocks += [{block_id: "by", window_id: "wy", "label": "shell"}])'
+as 'cmd_stages off'
+has "a tab beside the board" 'Board [mine too]'
+echo "ok (a tab that you opened beside the board stays when the board goes)"
