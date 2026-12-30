@@ -130,6 +130,51 @@ blank to tell the agent yourself. From a shell it is `--repo`, `--agent` (`jcode
   has that folder, yours goes to `~/owner-name`.
 - The task goes to the sandbox through Boat and may be 8000 characters. Do not put a key in it.
 
+### Where the work stands
+
+`rex-sandbox stages on` sorts your sandboxes in the Rex app's sidebar by what they need, and says on each agent's tab
+what it is up to. It is off until you turn it on, and needs Rex 1.1.
+
+```
+Board
+  All sandboxes
+🟠 NEEDS YOU
+⛵ api-fix
+  ❓ Which database should I use?
+  ⏳ at work, 1 helper
+⛵ billing
+  ✅ #41 ready (guy pushed)
+⚪ WAITING
+⛵ login
+  🕐 #38 CI running
+```
+
+| Heading | What is under it |
+| --- | --- |
+| 🟠 NEEDS YOU | An agent asks something or leaves you a choice (❓), CI failed or changes were asked (⚠️), a pull request is green and waits for nobody else (✅), an agent finished and has no pull request (👀) |
+| 🔵 WORKING | An agent, or a helper it started, is at work (⏳) |
+| ⚪ WAITING | CI runs, somebody was asked to review, or it is a draft (🕐) |
+| 🟢 DONE | Its pull requests are merged or closed (🏁) |
+| ⚫ NOT KNOWN | Nothing was started, or it slept before it was ever looked at |
+
+- **A sandbox is where its most urgent tab is.** Each tab with an agent says its own.
+- **The board**, in a row of its own, has the same as a table, with the pull requests of each. A number opens one in your
+  browser, `r` looks again at once, and its last line says how old it is.
+- **A tab that you named yourself keeps your name.** The sandboxes' own names never change.
+- **`rex-sandbox stages off`** puts the order and the names of the tabs back, and takes the headings and the board away.
+  `rex-sandbox stages` alone prints it all and changes nothing.
+- **It wakes nothing.** A sandbox that sleeps stays where it was, as it was last seen. Looking does not keep one awake
+  either: only a change of an agent's state is written to its terminal.
+- **Which agents:** jcode, whose sessions are read in the sandbox, and Claude Code, which tells Rex itself. Of another
+  agent only its pull request shows, unless it tells Rex too
+  ([Program Status Protocol](https://www.superlogical.com/rex/docs/build/program-status)).
+- **Pull requests** are those of the branches checked out in the sandbox, asked with the `gh` command on your computer.
+  Without `gh`, or for a repository it cannot read, there are none.
+- A question is found by how an answer ends: a last line with a question mark, or options that are handed to you ("your
+  choice", "if you say a"). One that is put another way is shown as finished.
+
+The tabs helper looks every 20 seconds. The rules are in `bin/stages.jq`.
+
 ### The Rex app
 
 **With a Rex server of 1.1 or later**, the session is one of the Rex server on your computer, named after
