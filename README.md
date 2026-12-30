@@ -302,7 +302,7 @@ What does not come back:
 
 - **What was running.** Putting a session away closes its tabs, and that ends their programs, as closing a tab
   does. An agent is asked nothing: it is ended, and its conversation is opened again later. What you listed with
-  `remember.sh keep` is in no tab: it runs until the sandbox stops, and starts again as after any sleep.
+  `remember.sh keep` is in no tab: it runs until the sandbox stops, and comes back as after any other sleep.
 - **What was on the screen.** The tabs are new terminals. What an agent said is in its conversation.
 - **Panes.** A tab that was split comes back as one tab for each pane.
 
@@ -647,6 +647,22 @@ and its tab showed the sandbox's shell with the OneCLI greeting. A click in the 
 later, which destroyed the session on the Mac's server, held there for undo, and left the tab's shell in
 the sandbox. A switch of the Rex server ends the programs in its tabs: Rex keeps the sessions and tabs, as
 new shells.
+
+**Putting a session away** (30 December, the Mac's Rex server 1.1.0-preview.4 under the Rex app 1.0.2, Rex
+1.0.1 in the sandbox): a session with two tabs, a jcode conversation and a shell in `/tmp` under a tab named by
+hand. Put away while awake (4 seconds) and while asleep (2 seconds, without waking it). Brought back by Enter in
+its tab in `Done` (both tabs were there 7 and 25 seconds later, in two runs), by `back`, which is what **Open**
+runs (it answered at once, and both tabs were there 14 and 31 seconds later), and by `wake` (6 and 10 seconds).
+Each time the conversation was the one of before, the shell was in `/tmp`, the tab had its name, `Done` closed
+with its last tab, and no terminal of before was left running in the sandbox. Deleted while put away: its tab
+went, and `Done` with it. And a sandbox with a terminal of an older session still running inside, with a
+conversation of its own, which is what a restart of your computer leaves behind: put away asleep and brought
+back, its tab had the conversation of now, in its folder, and the older terminal was left alone.
+
+Not tested there: the palette's two actions in the app (the commands they run were), more than two tabs, a tab
+that was split, the tab in front (in `test/away.sh` only), Claude Code and the other agents, a sandbox that
+Boat brought back on another machine while it was put away, and a session put away from one computer and
+brought back from another.
 
 Not tested yet: more than that one session in the app, the app's own New Tab and **+** button (the same
 thing was tested through the API), the app's window showing a sandbox added by hand with **Add Remote
