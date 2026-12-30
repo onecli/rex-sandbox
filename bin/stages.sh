@@ -28,6 +28,20 @@ rules() { cat "$ROOT/bin/stages.jq"; }
 # Written whole or not at all, for the board reads while a round writes.
 put_file() { cat >"$1.new" && [ -s "$1.new" ] && mv "$1.new" "$1"; }
 
+# One round at a time: the helper's, and one that is asked for on the board. Bash makes the file, and only when there is
+# none ("mkdir" will not do: Ubuntu 26.04's says yes to two at once). One of over two minutes ago was left by a round that
+# was killed. $ST/began is from when the last round began.
+STAGE_EVERY=20
+STAGE_OLD=180
+stage_lock() {
+  mkdir -p "$ST"
+  [ -z "$(find "$ST/lock" -maxdepth 0 -mmin +2 2>/dev/null)" ] || rm -f "$ST/lock"
+  (set -C; : >"$ST/lock") 2>/dev/null || return 1
+  trap 'rm -f "$ST/lock"' EXIT
+  : >"$ST/began"
+}
+file_time() { stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null || echo 0; }
+
 # The pull requests of the branches checked out in a sandbox, asked of GitHub. No answer is not "none": what was last
 # known stands. A trunk is nobody's work.
 stage_pulls() { # name me repos.json
@@ -216,29 +230,63 @@ EOF
   echo "stages are off. The order and the names of the tabs are back"
 }
 
-# The table: a line per tab. A number opens that pull request in the browser.
+# The board's last line: how old it is, by when it was last written, and when it is looked at next. By what is on disk, so
+# that it is true also when no round comes any more.
+stage_fresh() { # now
+  local age left then
+  [ -f "$ST/board.json" ] || { echo "Nothing was looked at yet"; return; }
+  age=$(($1 - $(file_time "$ST/board.json")))
+  [ "$age" -ge 0 ] || age=0
+  if [ "$age" -ge "$STAGE_OLD" ]; then
+    echo "⚠️  Not updated for $((age / 60)) min, this may be out of date · press r to check now"
+    return
+  fi
+  left=$(($(file_time "$ST/began") + STAGE_EVERY - $1))
+  if [ -e "$ST/lock" ]; then then="checking now"
+  elif [ "$left" -gt 0 ]; then then="next check in about ${left}s"
+  else then="next check is due"; fi
+  echo "Updated ${age}s ago · $then · press r to check now"
+}
+
+# The table, drawn again when it changes. Its last line alone is drawn every second, so that nothing flickers.
 stage_board() {
-  local text shown="" key urls url t0
+  local now size rows cols drawn="" is got text="" shown="" lines=0 fresh key urls="" url t0 quick=0
   trap 'printf "\033[?25h"' EXIT
   while :; do
-    text=$(jq -r --argjson now "$(date +%s)" --argjson width "$(tput cols 2>/dev/null || echo 100)" "$(rules)"'
-      def head: {needs: "\u001b[1;33m  🟠 NEEDS YOU", working: "\u001b[1;36m  🔵 WORKING", waiting: "\u001b[1;34m  ⚪ WAITING", done: "\u001b[1;32m  🟢 DONE", unknown: "\u001b[2m  ⚫ NOT KNOWN"}[.];
-      . as $all | [stages[] as $s | [$all[] | select(.stage == $s)] | select(. != []) | ("", ($s | head) + "\u001b[0m",
-        (.[] | . as $x | .tabs | to_entries[] | (if .key == 0 then "⛵ " + $x.name else "" end) as $n
-          | "    " + $n + (" " * ([27 - ($n | length), 1] | max)) + (.value.say + (if .key == 0 and $x.stage == "working" then ", \((($now - $x.since) / 60) | floor) min" else "" end) | cut([$width - 34, 20] | max))))] | .[]' "$ST/board.json" 2>/dev/null)
-    urls=$(jq -r '[.[] | .links as $l | .tabs[].say | [match("#([0-9]+)"; "g") | .captures[0].string] | .[] | $l[.] // empty] | reduce .[] as $u ([]; if index($u) then . else . + [$u] end) | .[:9][]' "$ST/board.json" 2>/dev/null)
-    [ -z "$urls" ] || text="$text
+    now=$(date +%s)
+    # (Not tput: asked from here it answers 80, whatever the size.)
+    size=$(stty size 2>/dev/null)
+    rows=${size% *} cols=${size#* }
+    [ "${cols:-0}" -gt 0 ] 2>/dev/null || { rows=40 cols=100; }
+    # By the minute too, for "at work, 12 min".
+    is="$(file_time "$ST/board.json") $size $((now / 60))"
+    if [ "$is" != "$drawn" ] && got=$(jq -c --argjson now "$now" --argjson width "$cols" "$(rules) board(\$now; \$width)" "$ST/board.json" 2>/dev/null) && [ -n "$got" ]; then
+      drawn=$is
+      text=$(jq -r .text <<<"$got")
+      urls=$(jq -r '.urls[]' <<<"$got")
+      [ -z "$urls" ] || text="$text
 
-$(printf '%s\n' "$urls" | awk '{ n = split($0, p, "/"); printf "    \033[2m%d\033[0m  open #%s  \033[2m%s\033[0m\n", NR, p[n], $0 }')"
-    if [ "$text" != "$shown" ]; then
-      printf '\033]0;Board\007\033[?25l\033[H\033[2J\033[3J%s\n' "$text"
-      shown=$text
+  "$'\033[2mPress a number to open that pull request in your browser\033[0m'
+      if [ "$text $size" != "$shown" ]; then
+        printf '\033]0;Board\007\033[?25l\033[H\033[2J\033[3J%s' "$text"
+        shown="$text $size"
+        lines=$(printf '%s\n' "$text" | wc -l)
+        lines=$((lines + 2))
+        [ "$lines" -le "$rows" ] || lines=$rows
+      fi
     fi
+    fresh=$(stage_fresh "$now")
+    case "$fresh" in ⚠*) key=33 ;; *) key=2 ;; esac
+    # (No automatic wrap while it is written: a narrow window cuts it.)
+    printf '\033[?7l\033[%d;1H\033[2K  \033[%sm%s\033[0m\033[?7h' "$lines" "$key" "$fresh"
     key=""
-    # No key in two seconds, or no terminal any more? A Mac's bash 3.2 answers 1 to both, so the clock tells them apart.
+    # No key in a second, or no terminal any more? A Mac's bash 3.2 answers 1 to both, but the second one at once.
     t0=$SECONDS
-    IFS= read -rsn1 -t 2 key || { [ $((SECONDS - t0)) -ge 1 ] || return 0; }
+    if IFS= read -rsn1 -t 1 key; then quick=0
+    elif [ "$SECONDS" != "$t0" ]; then quick=0
+    else quick=$((quick + 1)); [ "$quick" -lt 5 ] || return 0; fi
     case "$key" in
+      r | R) ("$SELF" stages --round </dev/null >/dev/null 2>&1 &) ;;
       [1-9])
         url=$(printf '%s\n' "$urls" | sed -n "${key}p")
         case "$url" in https://github.com/*) "$REX" open "$url" >/dev/null 2>&1 || open "$url" >/dev/null 2>&1 ;; esac
@@ -251,13 +299,14 @@ cmd_stages() {
   need jq
   case "${1:-}" in
     --board) stage_board ;;
-    --round) [ ! -e "$ST/on" ] || stage_round ;;
+    # (One that finds another at work leaves it to that one.)
+    --round) [ ! -e "$ST/on" ] || ! stage_lock || stage_round ;;
     on)
       use_rex && [ "$(host_tabs_probe)" = yes ] || die "stages need Rex 1.1 or later, whose app lists a sandbox's session with your others"
       command -v gh >/dev/null 2>&1 || say "the gh command is missing, so pull requests are not shown"
       mkdir -p "$ST" && : >"$ST/on"
       "$SELF" tabs --start
-      stage_round
+      ! stage_lock || stage_round
       echo "stages are on. Turn them off with: rex-sandbox stages off"
       ;;
     off) stage_off ;;

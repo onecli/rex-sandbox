@@ -71,6 +71,14 @@ def tab($agent; $prs; $helpers):
     elif $agent and ($agent.last // "") != "" then {stage: "needs", rank: 2, say: "👀 finished, have a look", state: "idle"}
     else {stage: "unknown", rank: 0, say: "nothing started yet", state: "idle"} end;
 
+# The open pull requests, for the board's line under a tab whose own words do not name them all.
+def under($prs):
+  . as $say | [$prs[] | select(.state == "OPEN")] as $open
+  | if all($open[]; pr as $n | $say | test($n + "\\b")) then "" else
+      [$open[] | pr + " " + (if .ci == "red" then "CI is red" elif .ci == "running" then "CI running"
+        elif .review == "CHANGES_REQUESTED" then "changes asked" elif .review == "APPROVED" then "approved"
+        elif .draft then "draft" elif .asked > 0 then "in review" else "ready" end)] | join("  ") end;
+
 # ---- which tab is which
 
 # When Rex made a terminal, in milliseconds: its name begins with that.
@@ -122,10 +130,10 @@ def box:
   | (if .seen == null and (.prs // []) == [] then
       [{window: $first, tty: null, kind: null, stage: "unknown", rank: 0, say: "not looked at yet", state: null}]
     elif $mine == [] then
-      [{window: $first, tty: null, kind: null} + tab(null; .prs // []; ([$agents[] | select(.busy)] | length))]
+      [{window: $first, tty: null, kind: null} + (tab(null; $in.prs // []; ([$agents[] | select(.busy)] | length)) | .under = (.say | under($in.prs // [])))]
     else [$mine | to_entries[] | .key as $k | .value
       | {window, tty: (if $in.awake and .kind == "jcode" then .tty else null end), kind}
-        + tab($who[.sid]; $share[$k | tostring] // []; $helpers[.sid] // 0)] end)
+        + (($share[$k | tostring] // []) as $own | tab($who[.sid]; $own; $helpers[.sid] // 0) | .under = (.say | under($own)))] end)
   | map(if $first == null then .window = null | .say += " (no tab open)" else . end
       | if $in.awake then . else .state = null | .say += " (asleep)" end)
   | sort_by((.stage as $s | stages | index($s)), .rank)
@@ -133,3 +141,26 @@ def box:
      links: ([($in.prs // [])[] | {key: (.number | tostring), value: .url}] | from_entries),
      # For when it sleeps: which tab is whose, and what an agent had told Rex.
      seen: (if $in.seen then $in.seen + {tabs: (if $in.awake then [$mine[] | . + {told: (if .kind == "jcode" then null else $who[.sid] end)}] else $in.seen.tabs // [] end)} else null end)};
+
+# ---- the board
+
+# The table, from all sandboxes: {text, urls}. A pull request's number is a link, and the key before it opens it too.
+def board($now; $width):
+  def numbers: [match("#([0-9]+)"; "g") | .captures[0].string];
+  def head: {needs: "\u001b[1;33m  🟠 NEEDS YOU", working: "\u001b[1;36m  🔵 WORKING", waiting: "\u001b[1;34m  ⚪ WAITING",
+    done: "\u001b[1;32m  🟢 DONE", unknown: "\u001b[2m  ⚫ NOT KNOWN"}[.] + "\u001b[0m";
+  . as $all
+  | (reduce ($all[] | .links as $l | .tabs[] | .say, (.under // "") | numbers[] | $l[.] // empty) as $u ([];
+      if index($u) then . else . + [$u] end) | .[:9]) as $urls
+  # Cut before the keys are put in, with room left for them.
+  | def linked($l; $room): (numbers | length) as $n | cut([$room - 4 * $n, 20] | max)
+      | gsub("#(?<n>[0-9]+)"; .n as $n | $l[$n] as $u | if $u == null then "#" + $n else
+          ($urls | index($u)) as $i | (if $i == null then "" else "\u001b[2m[\($i + 1)]\u001b[22m " end)
+          + "\u001b]8;;\($u)\u001b\\\u001b[4m#\($n)\u001b[24m\u001b]8;;\u001b\\" end);
+  [stages[] as $s | [$all[] | select(.stage == $s)] | select(. != []) | "", ($s | head), (.[] | . as $x | .tabs | to_entries[]
+      # (The boat is one character and two columns wide.)
+      | (if .key == 0 then "⛵ " + $x.name else "" end) as $n
+      | "    " + $n + (" " * ([(if .key == 0 then 27 else 28 end) - ($n | length), 1] | max))
+          + (.value.say + (if .key == 0 and $x.stage == "working" then ", \((($now - $x.since) / 60) | floor) min" else "" end) | linked($x.links; $width - 34)),
+        (.value.under // "" | select(. != "") | "    " + (" " * 31) + linked($x.links; $width - 37)))]
+  | {text: join("\n"), urls: $urls};

@@ -88,3 +88,14 @@ is "asleep: what was seen last, its agent not at work, and nothing written to it
   'needs: w1 ❓ Which one? (asleep) null'
 is "asleep and never seen awake" '{name: "x", awake: false, blocks: [{block_id: "n", window_id: "w1"}], seen: null, prs: []} | box | show' 'unknown: w1 not looked at yet (asleep)'
 is "its row was closed" 'B([]; [A("a"; "ok"; false; null)]; [P(5; "/h")]) | box | show' 'needs: null ✅ #5 ready (no tab open)'
+
+# ---- the board
+under='B([T("a"; "/h")]; [A("a"; "Go on?"; false; null)]; [P(5; "/h"), (P(6; "/h") | .ci = "running"), (P(4; "/h") | .state = "MERGED")])'
+is "an agent asks: its pull requests are in a line of their own" "$under | box | .tabs[0] | .say + \" / \" + .under" '❓ Go on? / #5 ready  #6 CI running'
+is "a tab that names them all has no such line" 'B([T("a"; "/h")]; [A("a"; "ok"; false; null)]; [P(5; "/h")]) | box | .tabs[0].under | tostring' ''
+is "#51 is not #5" '[P(5; "/h")] as $p | "see #51" | under($p)' '#5 ready'
+plain='gsub("\u001b\\[[0-9;]*m"; "") | gsub("\u001b\\]8;;[^\u001b]*\u001b\\\\"; "")'
+is "the board: a key before each pull request, and what the keys open" \
+  "[$under | box | .since = 0] | board(0; 120) | (.text | $plain | split(\"\\n\") | map(sub(\"^ +\"; \"\")) | join(\"|\")) + \" => \" + (.urls | join(\",\"))" \
+  '|🟠 NEEDS YOU|⛵ x                        ❓ Go on?|[1] #5 ready  [2] #6 CI running => u5,u6'
+is "the board: for how long it is at work" '[B([T("a"; "/h")]; [A("a"; ""; true; null)]; []) | box | .since = 0] | board(130; 120) | .text | contains("at work, 2 min") | tostring' 'true'
