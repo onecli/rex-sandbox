@@ -113,7 +113,7 @@ EOF
 # What the helper runs. $ST/shown.json is what this changed, and so what "off" puts back:
 #   {order: [session], heads: {<stage>|board: session}, tabs: {"<session> <window>": {was, set}}, told: {"<name> <tty>": text}}
 stage_round() {
-  local shown now line sid win say key was set cur stage id want have used="" name tty state
+  local shown now sid win say key was set cur stage id want have used="" name tty state
   stage_all || return 1
   shown=$(cat "$ST/shown.json" 2>/dev/null)
   now=$(api session.list) || return 1
@@ -233,7 +233,7 @@ EOF
 # The board's last line: how old it is, by when it was last written, and when it is looked at next. By what is on disk, so
 # that it is true also when no round comes any more.
 stage_fresh() { # now [narrow]
-  local age left then
+  local age left next
   [ -f "$ST/board.json" ] || { echo "Nothing was looked at yet"; return; }
   age=$(($1 - $(file_time "$ST/board.json")))
   [ "$age" -ge 0 ] || age=0
@@ -242,10 +242,10 @@ stage_fresh() { # now [narrow]
     return
   fi
   left=$(($(file_time "$ST/began") + STAGE_EVERY - $1))
-  if [ -e "$ST/lock" ]; then then="checking now"
-  elif [ "$left" -gt 0 ]; then then="next check in about ${left}s"
-  else then="next check is due"; fi
-  echo "Updated ${age}s ago · $then$([ -n "${2:-}" ] || echo " · press r to check now")"
+  if [ -e "$ST/lock" ]; then next="checking now"
+  elif [ "$left" -gt 0 ]; then next="next check in about ${left}s"
+  else next="next check is due"; fi
+  echo "Updated ${age}s ago · $next$([ -n "${2:-}" ] || echo " · press r to check now")"
 }
 
 # Shows a sandbox's tab in the Rex app that the board is looked at in: the one that has its terminal now, the Mac's or
@@ -256,7 +256,7 @@ stage_go() { # session window
     jq -r --arg b "${REX_BLOCK:-}" '[.blocks[]? | select($b == "" or .block_id == $b) | .owner // empty][0] // empty')
   # Nobody has it yet: the only app there is.
   [ -n "$client" ] || client=$("$REX" --autostart=false client ls --json 2>/dev/null |
-    jq -r '[.clients[]? | select(.kind == "app") | (.client_id // .id)] | if length == 1 then .[0] else empty end' 2>/dev/null)
+    jq -r '[.clients[]? | select(.info.kind == "app") | .client_id] | if length == 1 then .[0] else empty end' 2>/dev/null)
   args="session_id=$1"
   [ -z "$2" ] || args="$args window_id=$2"
   # shellcheck disable=SC2086 # the arguments, a word each
