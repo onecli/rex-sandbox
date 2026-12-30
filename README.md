@@ -274,7 +274,7 @@ rex-sandbox look api                                                       # the
 - Every `tell` is written to `manager/log.jsonl`, and `rex-sandbox manager` shows the last ones.
 - `rex-sandbox manager on --dry` opens nothing and sends nothing. What the manager would be told is written to
   `manager/outbox`, to see how often that is before you let it act.
-- A session named Manager that you have already is taken as it is, when it has one terminal.
+- When you have a session named Manager already, the manager is one tab more in it. Nothing of yours there is touched.
 
 ## Sleeping and waking
 

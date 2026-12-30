@@ -38,7 +38,7 @@ case "$m" in
     echo '{"session_id": "sm"}'
     ;;
   session.new_window)
-    said "tab $(printf '%s' "$a" | jq -r '.window_label + ": " + (.layout.block.options.command | join(" ")) + " in " + (.layout.block.options.cwd | sub(".*/"; ""))')"
+    said "tab $(printf '%s' "$a" | jq -r '.window_label + ": " + (.layout.block.options.command[3:] | join(" ")) + " in " + (.layout.block.options.cwd | sub(".*/"; ""))')"
     jq --argjson a "$a" '(.sessions[] | select(.session_id == $a.session_id) | .blocks) += [{block_id: "agent", window_id: "wm"}]' "$J" >"$J.new" && mv "$J.new" "$J"
     echo '{"window_id": "wm", "block_ids": ["agent"]}'
     ;;
@@ -122,7 +122,7 @@ has "with no news of the board" "$out" "[Board] nothing new on the board"
 # ---- its tab
 as 'cmd_manager off; cmd_manager on' || fail "on" "$(cat "$T/err")" "it is on"
 is "a session of its own, the agent in the folder of its instructions, and those above it" "$(calls)" \
-  "create Manager,tab Manager: jcode in manager,split above agent: /self manager --show,"
+  "create Manager,tab Manager: manager $here/bin jcode in manager,split above agent: /self manager --show,"
 is "its role is beside its instructions, for an agent that reads such files" "$(cmp -s "$M/AGENTS.md" "$here/bin/manager-role.md" && cmp -s "$M/CLAUDE.md" "$M/AGENTS.md" && echo same)" same
 as 'cmd_manager on'
 is "on again: nothing is opened twice" "$(calls)" ""
@@ -143,7 +143,7 @@ as 'manager_round'
 is "its tab was closed: nothing is sent" "$(calls)" ""
 jq '.sessions += [{session_id: "mine", "label": "Manager", blocks: [{block_id: "chat", window_id: "wc"}]}]' "$T/rex.json" >"$T/x" && mv "$T/x" "$T/rex.json"
 as 'cmd_manager on'
-is "a Manager session of your own is taken as it is" "$(calls)" "split above chat: /self manager --show,"
+is "a Manager session of your own gets a tab more, and what is in it is left alone" "$(calls)" "tab Manager: manager $here/bin jcode in manager,split above agent: /self manager --show,"
 as 'manager_round'
 has "and what was not told is news still" "$(calls)" "[Board] api: ⚠️ #5 CI is red"
 

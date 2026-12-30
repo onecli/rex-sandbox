@@ -107,29 +107,26 @@ manager_round() {
   : >"$MG/woke"
 }
 
-# Its tab: a session named Manager with the agent's terminal, and your instructions in a pane above it. A session of
-# that name that you have already is taken as it is, when it has one terminal: the agent in it is the manager.
+# Its tab: your instructions in a pane above, the agent below, in a session named Manager. When you have a session of
+# that name it is a tab more in it, and nothing of yours there is touched. The agent starts in the folder of its
+# instructions, with this rex-sandbox before any other, so that "rex-sandbox tell" is the one that wrote its role.
 manager_open() {
   local sid="" block="" view="" got
   [ ! -s "$MG/tab" ] || read -r sid block view <"$MG/tab"
   if [ -z "$sid" ] || ! manager_alive "$sid" "$block"; then
     view=""
     sid=$(api session.list | jq -r '[.sessions[]? | select(.label == "Manager")][0].session_id // empty')
-    if [ -n "$sid" ]; then
-      block=$(api_s session.list_blocks "$sid" | jq -r '[.blocks[]? | select(.window_id)] | if length == 1 then .[0].block_id else "" end')
-      [ -n "$block" ] || die "your Manager session has not one terminal but several, or none. Leave only the agent's open, or give the session another name"
-    else
-      sid=$(api session.create '{"label": "Manager"}' | jq -r '.session_id // empty')
-      [ -n "$sid" ] || die "Rex made no session for the manager"
-      got=$(api session.new_window "$(jq -cn --arg s "$sid" --arg f "$SHELL_FLAVOR" --arg d "$MG" --arg a "${REX_SANDBOX_MANAGER_AGENT:-jcode}" \
-        '{session_id: $s, focus: false, window_label: "Manager", layout: {block: {flavor: $f, label: "Manager", options: {cwd: $d, command: [$a]}}}}')")
-      block=$(jq -r '.block_ids[0] // empty' <<<"$got")
-      [ -n "$block" ] || die "Rex opened no tab for the manager"
-    fi
+    [ -n "$sid" ] || sid=$(api session.create '{"label": "Manager"}' | jq -r '.session_id // empty')
+    [ -n "$sid" ] || die "Rex made no session for the manager"
+    got=$(api session.new_window "$(jq -cn --arg s "$sid" --arg f "$SHELL_FLAVOR" --arg d "$MG" --arg p "$ROOT/bin" --arg a "${REX_SANDBOX_MANAGER_AGENT:-jcode}" \
+      '{session_id: $s, focus: false, window_label: "Manager", layout: {block: {flavor: $f, label: "Manager",
+        options: {cwd: $d, command: ["/bin/sh", "-c", "PATH=\"$1:$PATH\"; export PATH; exec $2", "manager", $p, $a]}}}}')")
+    block=$(jq -r '.block_ids[0] // empty' <<<"$got")
+    [ -n "$block" ] || die "Rex opened no tab for the manager"
   fi
   if [ -z "$view" ] || ! manager_alive "$sid" "$view"; then
     view=$("$REX" --autostart=false split -s "$sid" -b "$block" --split=above --ratio 25 --focus=false --shell none --label Instructions --json \
-      -- "$SELF" manager --show 2>/dev/null | jq -r '.block_id // .block_ids[0] // empty')
+      -- "$SELF" manager --show 2>/dev/null | jq -r '.block_ids[0] // .block_id // empty')
   fi
   printf '%s %s %s\n' "$sid" "$block" "$view" >"$MG/tab"
 }
