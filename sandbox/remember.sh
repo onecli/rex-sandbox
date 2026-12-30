@@ -283,7 +283,10 @@ away() { # [--end] terminal...
   # shellcheck disable=SC2086
   [ "$(set -- $ours; echo $#)" -le "$#" ] || { echo "extra terminals"; return 0; }
   all=$ours
-  for t in $theirs; do grep -q "^away:$t$SEP" "$NOTE" 2>/dev/null || need="$need$t "; done
+  # Failed Done creation leaves the original terminals alive. Refresh their snapshots on retry.
+  for t in $theirs; do
+    [ -n "$end" ] && grep -q "^away:$t$SEP" "$NOTE" 2>/dev/null || need="$need$t "
+  done
   # shellcheck disable=SC2086 # counted as words
   if [ -z "$end" ] && [ "$(set -- $need; echo $#)" != "$(set -- $ours; echo $#)" ]; then
     echo "not as many here as there: $(set -- $ours; echo $#) and $(set -- $need; echo $#)"

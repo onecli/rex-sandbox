@@ -66,6 +66,18 @@ want=$(
 [ "$(cat "$note")" = "$want" ] || fail "away" "$(lines)"
 echo "ok (what is open in a session's terminals is kept under their names on your computer, and an older terminal is left alone)"
 
+# Rex did not make the tab in Done, so the terminals still run: asked again, they are noted as they are now.
+cp "$note" "$tmp/first"
+{
+  cat "$tmp/first"
+  open block:1001-r1 before "$home/web" claude abc-2 "--model opus"
+  open block:1003-r2 before "$home/web" jcode session_x_1 ""
+} >"$note"
+got=$(remember away block:1002-m2 block:1000-m1)
+[ "$got" = "away 2" ] && [ "$(grep -c '^away:' "$note")" = 2 ] && grep '^away:block:1000-m1' "$note" | grep -q abc-2 || fail "away, again" "$got $(lines)"
+echo "ok (put away again after a try that failed: each terminal is noted once, as it is now)"
+cp "$tmp/first" "$note"
+
 echo "now $(($(date +%s) - 700))" >"$note.since"
 remember save
 grep -q '^away:block:1000-m1' "$note" && grep -q '^away:block:1002-m2' "$note" || fail "kept" "a kept line was forgotten: $(lines)"
@@ -429,6 +441,36 @@ as 'rex_back api-fix h1' || fail "wake" "$(cat "$T/err")"
 want="in the sandbox: away --end ta tb,create ⛵ api-fix: - shell on h1 for ta,tab in ⛵ api-fix: logs shell on h1 for tb,front logs,move ⛵ api-fix before Done,close Away api-fix,kill Done,"
 [ "$(cat "$T/out")" = s4 ] && [ "$(calls)" = "$want" ] || fail "wake" "$(cat "$T/out") $(calls)"
 echo "ok (wake from the command line makes the session, with the same tabs)"
+
+fresh
+! as 'ICON= DONE=api-fix cmd_away api-fix' && grep -q 'different DONE' "$T/err" && [ -z "$(calls)" ] || fail "name collision" "$(calls)"
+echo "ok (the folder cannot be the sandbox itself)"
+as 'cmd_away api-fix' || fail "away" "$(cat "$T/err")"
+echo session.new_window >"$T/refuse"
+! as 'rex_back api-fix h1' && jq -e '.restored == 1' "$T/state/sessions/api-fix.away" >/dev/null || fail "partial restore" "$(calls)"
+rm -f "$T/refuse" "$T/calls"
+as 'cmd_back api-fix --json' || fail "resume restore" "$(cat "$T/err")"
+for _ in 1 2 3 4 5 6 7 8 9 10; do grep -q 'self wake api-fix' "$T/calls" 2>/dev/null && break; command sleep 0.2; done
+grep -q 'self wake api-fix' "$T/calls" && [ -f "$T/state/sessions/api-fix.away" ] || fail "resume restore" "$(calls)"
+as 'rex_back api-fix h1' && [ ! -f "$T/state/sessions/api-fix.away" ] && rex_has '[.sessions[] | select(.label == "⛵ api-fix") | .blocks | length] == [2]' || fail "resume restore" "$(calls) $(cat "$T/err")"
+echo "ok (a refused second tab stays noted, and the next try opens it without a second of the first)"
+fresh
+as 'cmd_away api-fix' || fail "away" "$(cat "$T/err")"
+echo session.new_window >"$T/refuse"
+! as 'rex_back api-fix h1' || fail "partial, then closed" "$(calls)"
+rm -f "$T/refuse"
+jq 'del(.sessions[] | select(.label == "⛵ api-fix"))' "$T/rex.json" >"$T/rex.new" && mv "$T/rex.new" "$T/rex.json"
+as 'rex_back api-fix h1' && rex_has '[.sessions[] | select(.label == "⛵ api-fix") | .blocks | length] == [2]' || fail "partial, then closed" "$(calls) $(cat "$T/err")"
+echo "ok (closed when only some of its tabs were back, it comes back with all of them)"
+
+# Two opens at once: one session.
+fresh
+as 'cmd_away api-fix' || fail "away" "$(cat "$T/err")"
+rm -f "$T/calls"
+as 'sleep() { command sleep "$@"; }; (cmd_back api-fix --json) >"$T/one" & (cmd_back api-fix --json) >"$T/two" & wait' || fail "two opens" "$(cat "$T/err")"
+[ -s "$T/one" ] && cmp -s "$T/one" "$T/two" && rex_has '[.sessions[] | select(.label == "⛵ api-fix")] | length == 1' && [ ! -e "$T/state/sessions/api-fix.away.open" ] ||
+  fail "two opens" "$(cat "$T/one" "$T/two" "$T/err") $(calls)"
+echo "ok (opened twice at once, it is one session)"
 
 # Two wakes at once: one brings it back.
 fresh
