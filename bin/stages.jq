@@ -30,18 +30,28 @@ def question:
 
 # ---- pull requests
 
-# From what gh answers for a branch: {number, url, state, draft, asked, review, ci, by}. "by" is who pushed last, when it
-# was not you.
+# From what gh answers for a branch: {number, url, state, draft, asked, review, ci, by, with}. "by" is who pushed last, when it
+# was not you. "with" is who has your pull request in hand though nobody was asked: a teammate who pushed last, or who
+# reviewed after the last push. A bot has nothing in hand, and what somebody else opened waits for you.
 def pulls($me; $repo; $branch; $dir):
   [.[] | {number, url, state, draft: .isDraft, asked: ((.reviewRequests // []) | length), review: (.reviewDecision // ""),
     ci: ([(.statusCheckRollup // [])[] | (.conclusion // "") as $c | if $c != "" then $c else (.state // "") end]
       | if any(.[]; . == "FAILURE" or . == "ERROR" or . == "TIMED_OUT") then "red"
         elif any(.[]; . == "" or . == "PENDING" or . == "IN_PROGRESS" or . == "QUEUED" or . == "EXPECTED") then "running" else "green" end),
     by: (((.commits // []) | last | .authors // [] | first | .login // "") | if . == "" or . == $me then null else . end),
+    with: (((.commits // []) | last // {}) as $c | ($c.authors // [] | first | .login // "") as $by
+      | if $me == "" or (.author.login // "") != $me then null
+        elif $by != "" and $by != $me and ($by | endswith("[bot]") | not) then $by
+        else [(.latestReviews // [])[]
+            | select((.authorAssociation // "") as $a | ["OWNER", "MEMBER", "COLLABORATOR"] | index($a))
+            | select((.author.login // "") != $me and .state != "DISMISSED" and (.submittedAt // "") > ($c.committedDate // ""))
+            | .author.login] | last end),
     of: [$repo, $branch], dir: $dir}];
 
 def pr: "#\(.number)";
-def why: if .ci == "running" then "CI running" elif .asked > 0 then "in review" else "draft" end;
+def held: .asked > 0 or (.with != null and (.draft | not));
+def review: "in review" + (if .with and .by == null then " by " + .with else "" end);
+def why: if .ci == "running" then "CI running" elif held then review else "draft" end;
 def pushed: [.[] | select(.by) | .by] | unique | if length > 0 then " (" + join(", ") + " pushed)" else "" end;
 
 # ---- one tab: its agent (or none), its pull requests, how many helpers of that agent are at work
@@ -52,8 +62,8 @@ def tab($agent; $prs; $helpers):
   | ([$open[] | select(.ci == "red")] | first) as $red
   | ([$open[] | select(.review == "CHANGES_REQUESTED")] | first) as $changes
   | ([$open[] | select(.review == "APPROVED" and .ci == "green" and (.draft | not))] | first) as $approved
-  # Green, not a draft, and nobody was asked to look: it waits for you, not for a review.
-  | [$open[] | select(.ci == "green" and (.draft | not) and .asked == 0)] as $ready
+  # Green, not a draft, and nobody else has it in hand: it waits for you, not for a review.
+  | [$open[] | select(.ci == "green" and (.draft | not) and (held | not))] as $ready
   | ([$open[] | select(. as $p | any($ready[]; .number == $p.number) | not)] | map("\(pr) \(why)") | join(", ")) as $rest
   | (if $agent and ($agent.busy | not) then $agent.asks // ($agent.last | question) else null end) as $asks
   | if $asks then {stage: "needs", rank: 0, say: "❓ \($asks)", state: "blocked:kind=question"}
@@ -77,7 +87,7 @@ def under($prs):
   | if all($open[]; pr as $n | $say | test($n + "\\b")) then "" else
       [$open[] | pr + " " + (if .ci == "red" then "CI is red" elif .ci == "running" then "CI running"
         elif .review == "CHANGES_REQUESTED" then "changes asked" elif .review == "APPROVED" then "approved"
-        elif .draft then "draft" elif .asked > 0 then "in review" else "ready" end)] | join("  ") + ($open | pushed) end;
+        elif .draft then "draft" elif held then review else "ready" end)] | join("  ") + ($open | pushed) end;
 
 # ---- which tab is which
 
@@ -132,7 +142,7 @@ def box:
     elif $mine == [] then
       [{window: $first, tty: null, kind: null} + (tab(null; $in.prs // []; ([$agents[] | select(.busy)] | length)) | .under = (.say | under($in.prs // [])))]
     else [$mine | to_entries[] | .key as $k | .value
-      | {window, tty: (if $in.awake and .kind == "jcode" then .tty else null end), kind}
+      | {window, block: (.here // null), tty: (if $in.awake and .kind == "jcode" then .tty else null end), kind}
         + (($share[$k | tostring] // []) as $own | tab($who[.sid]; $own; $helpers[.sid] // 0) | .under = (.say | under($own)))] end)
   | map(if $first == null then .window = null | .say += " (no tab open)" else . end
       | if $in.awake then . else .state = null | .say += " (asleep)" end)
@@ -173,7 +183,8 @@ def words($links; $urls; $style; $to):
 # A wide window has the names on the left and what they say on the right. A narrow one, as a phone, has it all in one
 # column. Each sandbox has a line of air after it, for as long as there is room.
 # (Not $cols and $width: a parameter of that name would hide the function above.)
-def board($now; $columns; $rows):
+# $told is what the manager last told the agent of each sandbox, by its name: {at, text}.
+def board($now; $columns; $rows; $told):
   def head: {needs: ["1;33", "🟠 NEEDS YOU"], working: ["1;36", "🔵 WORKING"], waiting: ["1;34", "⚪ WAITING"], done: ["1;32", "🟢 DONE"], unknown: ["2", "⚫ NOT KNOWN"]}[.];
   def numbers: [match("#([0-9]+)"; "g") | .captures[0].string];
   . as $all
@@ -196,7 +207,12 @@ def board($now; $columns; $rows):
           | words($x.links; $urls; "2"; null) as $w | wrap($room - 3; 2; $w; "2"; null) | map([{s: "   ", style: "0", to: null}] + .) | .[]);
     def one:
       . as $x | {s: ("⛵ " + ($x.name | cut($left - 4))), style: (if $x.session then "1;4" else "1" end), to: (if $x.session then {session: $x.session, window: $x.tabs[0].window} else null end)} as $name
-      | [.tabs | to_entries[] | .key as $k | .value | said($x; $k == 0)] as $lines
+      | [.tabs | to_entries[] | .key as $k | .value | said($x; $k == 0)] as $tabs
+      | ($told[$x.name] // null | if . == null then [] else (($now - .at) / 60 | floor) as $m
+          | ("↳ manager: " + (.text | gsub("\\s+"; " ") | cut(120))) as $t
+          | (if $m < 1 then ", just now" elif $m < 120 then ", \($m) min ago" else ", \($m / 60 | floor) h ago" end) as $ago
+          | [[{s: ("   " + ($t | cut($room - 3 - ($ago | length))) + $ago), style: "2", to: null}]] end) as $said
+      | ($tabs + $said) as $lines
       | if $wide then [$lines | to_entries[] | [{s: blank($edge + 2), style: "0", to: null}]
             + (if .key == 0 then [$name, {s: blank($left - ($name.s | cols)), style: "0", to: null}] else [{s: blank($left), style: "0", to: null}] end) + .value]
         else [[{s: blank($edge), style: "0", to: null}, $name]] + [$lines[] | [{s: blank($edge + 3), style: "0", to: null}] + .] end;
@@ -211,3 +227,4 @@ def board($now; $columns; $rows):
      urls: $urls,
      hits: [to_entries[] | .key as $row | .value | reduce .[] as $p ({at: 1, out: []}; ($p.s | cols) as $n
        | (if $p.to and $n > 0 then .out += [$p.to + {row: ($row + 1), from: .at, to: (.at + $n - 1)}] else . end) | .at += $n) | .out[]]};
+def board($now; $columns; $rows): board($now; $columns; $rows; {});

@@ -50,7 +50,7 @@ stage_pulls() { # name me repos.json
   while IFS=$'\037' read -r repo branch dir; do
     case "$branch" in "" | main | master) continue ;; esac
     if got=$(gh pr list -R "$repo" --head "$branch" --state all --limit 1 \
-      --json number,url,state,isDraft,reviewDecision,reviewRequests,statusCheckRollup,commits 2>/dev/null) && [ -n "$got" ]; then
+      --json number,url,state,isDraft,author,reviewDecision,reviewRequests,latestReviews,statusCheckRollup,commits 2>/dev/null) && [ -n "$got" ]; then
       printf '%s' "$got" | jq -c --arg me "$me" --arg r "$repo" --arg b "$branch" --arg d "$dir" "$(rules) pulls(\$me; \$r; \$b; \$d)"
     else
       printf '%s' "${known:-[]}" | jq -c --arg r "$repo" --arg b "$branch" '[.[] | select(.of == [$r, $b])]'
@@ -153,19 +153,24 @@ $(jq -r --arg s "$sid" --slurpfile b "$ST/board.json" '[$b[0][] | select(.sessio
 EOF
   done
 
-  # The headings: sessions of ours with nothing in them. And the board: one with a tab on this computer.
+  # The headings: sessions of ours with nothing in them. And one named Sandboxes, with the board in a tab on this computer
+  # and, when you have one, the manager beside it (manager.sh).
   for stage in board $(jq -r '[.[] | select(.session) | .stage] | unique[]' "$ST/board.json"); do
     used="$used $stage"
     id=$(jq -r --arg k "$stage" '.heads[$k] // empty' <<<"$shown")
     if [ -z "$id" ] || ! jq -e --arg s "$id" 'any(.sessions[]; .session_id == $s)' <<<"$now" >/dev/null; then
-      id=$(api session.create "$(jq -cn --arg l "$([ "$stage" = board ] && echo Board || stage_head "$stage")" '{label: $l}')" | jq -r '.session_id // empty')
+      id=$(api session.create "$(jq -cn --arg l "$([ "$stage" = board ] && echo Sandboxes || stage_head "$stage")" '{label: $l}')" | jq -r '.session_id // empty')
       [ -n "$id" ] || continue
       shown=$(jq -c --arg k "$stage" --arg s "$id" '.heads[$k] = $s' <<<"$shown")
     fi
-    # Its tab was closed, or it is new.
-    [ "$stage" != board ] || [ "$(api_s session.list_blocks "$id" | jq '.blocks // [] | length')" != 0 ] ||
-      api session.new_window "$(jq -cn --arg s "$id" --arg f "$SHELL_FLAVOR" --arg c "$SELF" \
-        '{session_id: $s, focus: false, window_label: "All sandboxes", layout: {block: {flavor: $f, label: "Board", options: {shell: "none", command: [$c, "stages", "--board"]}}}}')" >/dev/null
+    # The board's tab was closed, or it is new. The manager's own is no board.
+    [ "$stage" != board ] || [ -n "$(stage_board_tab "$id")" ] || {
+      win=$(api_s session.view "$id" | jq -r '.windows[0].window_id // empty')
+      cur=$(api session.new_window "$(jq -cn --arg s "$id" --arg f "$SHELL_FLAVOR" --arg c "$SELF" \
+        '{session_id: $s, focus: false, window_label: "Board", layout: {block: {flavor: $f, label: "Board", options: {shell: "none", command: [$c, "stages", "--board"]}}}}')" | jq -r '.window_id // empty')
+      # It is the first tab.
+      [ -z "$win" ] || [ -z "$cur" ] || api session.move_window "$(jq -cn --arg s "$id" --arg w "$cur" --arg b "$win" '{session_id: $s, window_id: $w, before_window_id: $b}')" >/dev/null
+    }
   done
   for stage in $(jq -r '.heads | keys[]' <<<"$shown"); do
     case " $used " in *" $stage "*) continue ;; esac
@@ -194,9 +199,20 @@ EOF
 $(jq -r '.[] | .name as $n | .tabs[] | select(.tty and .state) | [$n, .tty, .state, .say] | join("\u001f")' "$ST/board.json")
 EOF
   printf '%s' "$shown" | put_file "$ST/shown.json"
+
+  # The manager, when you have one, is told what is news (manager.sh).
+  if [ -e "$STATE/manager/on" ]; then
+    # shellcheck source=manager.sh
+    . "$ROOT/bin/manager.sh"
+    manager_round
+  fi
 }
 stage_tell() { # name tty state
   ssh -o BatchMode=yes -o ConnectTimeout=10 "$1.rex-sandbox" "timeout 2 printf '\\033]7501;state=$3\\033\\\\' >/dev/$2" </dev/null 2>/dev/null
+}
+# The board's terminal in a session: the block we labelled so.
+stage_board_tab() { # session
+  api_s session.list_blocks "$1" | jq -r '[.blocks[]? | select(.label == "Board") | .block_id][0] // empty'
 }
 # Closes a heading. Never one in which you opened a tab.
 stage_drop() { # session
@@ -216,7 +232,12 @@ stage_off() {
 $(jq -r '.tabs | to_entries[] | [.key, .value.was, (.value.set // "")] | join("\u001f")' <<<"$shown")
 EOF
   id=$(jq -r '.heads.board // empty' <<<"$shown")
-  [ -z "$id" ] || api_s session.destroy "$id" >/dev/null
+  # The board's tab alone: the manager can be in the same session, in the middle of something.
+  if [ -n "$id" ]; then
+    key=$(stage_board_tab "$id")
+    [ -z "$key" ] || api block.close "$(jq -cn --arg s "$id" --arg b "$key" '{session_id: $s, block_id: $b}')" >/dev/null
+    stage_drop "$id"
+  fi
   for id in $(jq -r '.heads | del(.board)[]' <<<"$shown"); do stage_drop "$id"; done
   # As they were, and what came since after them.
   for id in $(api session.list | jq -r --argjson o "$(jq -c .order <<<"$shown")" '[.sessions[].session_id] as $a | ($o | map(select(. as $s | $a | index($s)))) + ($a - $o) | .[]'); do
@@ -288,7 +309,7 @@ stage_mouse() {
 
 # The table, drawn again when it changes. Its last line alone is drawn every second, so that nothing flickers.
 stage_board() {
-  local now size rows cols drawn="" is got='{}' text="" shown="" lines=0 fresh key urls="" t0 quick=0 edge said to held
+  local now size rows cols drawn="" is got='{}' text="" shown="" lines=0 fresh key urls="" t0 quick=0 edge said to held told='{}'
   # The terminal says where it is clicked (1000), in numbers of any size (1006).
   trap 'printf "\033[?1000l\033[?1006l\033[?25h"' EXIT
   rm -f "$ST/said"
@@ -301,8 +322,13 @@ stage_board() {
     edge="  "
     [ "$cols" -ge 90 ] || edge=" "
     # By the minute too, for "at work, 12 min".
-    is="$(file_time "$ST/board.json") $size $((now / 60))"
-    if [ "$is" != "$drawn" ] && got=$(jq -c --argjson now "$now" --argjson c "$cols" --argjson r "$((rows - 3))" "$(rules) board(\$now; \$c; \$r)" "$ST/board.json" 2>/dev/null) && [ -n "$got" ]; then
+    is="$(file_time "$ST/board.json") $size $((now / 60)) $(file_time "$STATE/manager/log.jsonl")"
+    if [ "$is" != "$drawn" ]; then
+      # What the manager last told each sandbox's agent, when you have one.
+      told=$(tail -n 200 "$STATE/manager/log.jsonl" 2>/dev/null | jq -cs 'map({key: .name, value: {at, text}}) | from_entries' 2>/dev/null)
+      [ -n "$told" ] || told='{}'
+    fi
+    if [ "$is" != "$drawn" ] && got=$(jq -c --argjson now "$now" --argjson c "$cols" --argjson r "$((rows - 3))" --argjson told "$told" "$(rules) board(\$now; \$c; \$r; \$told)" "$ST/board.json" 2>/dev/null) && [ -n "$got" ]; then
       drawn=$is
       text=$(jq -r .text <<<"$got")
       urls=$(jq -r '.urls[]' <<<"$got")
