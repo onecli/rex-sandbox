@@ -99,6 +99,19 @@ EOF
 # What the helper runs. $ST/shown.json is what this changed, and so what "off" puts back:
 #   {order: [session], heads: {<stage>|board: session}, tabs: {"<session> <window>": {was, set}}, told: {"<name> <tty>": text}}
 stage_round() {
+  # One at a time: the helper's, the board's "r" and "on" would each make headings of their own. Bash makes the file
+  # itself, and only when there is none, which not every mkdir does. One of over two minutes ago was left by a round
+  # that was killed.
+  [ -z "$(find "$ST/lock" -mmin +2 2>/dev/null)" ] || rm -f "$ST/lock"
+  (set -C; : >"$ST/lock") 2>/dev/null || return 0
+  stage_change
+  local rc=$?
+  # When the helper looks next, for the board.
+  echo "$(($(date +%s) + 20))" >"$ST/next"
+  rm -f "$ST/lock"
+  return "$rc"
+}
+stage_change() {
   local shown now line sid win say key was set cur stage id want have used="" name tty state
   stage_all || return 1
   shown=$(cat "$ST/shown.json" 2>/dev/null)
@@ -212,36 +225,68 @@ EOF
     # (A sandbox that sleeps refuses, and is not woken for it.)
     stage_tell "${key%$'\037'*}" "${key#*$'\037'}" clear
   done
-  rm -f "$ST/shown.json"
+  rm -f "$ST/shown.json" "$ST/next"
   echo "stages are off. The order and the names of the tabs are back"
 }
 
-# The table: a line per tab. A number opens that pull request in the browser.
+# The board's last line: how old it is, by when it was last written, and when the next look is. A countdown alone would
+# run on when nothing looks any more.
+stage_age() { # now, when board.json was written, when the next look is, whether one is under way
+  local age=$(($1 - $2)) left=$(($3 - $1)) next
+  [ "$age" -ge 0 ] || age=0
+  if [ "$age" -ge 180 ]; then
+    echo "⚠️  Not updated for $((age / 60)) min, this may be out of date · press r to check now"
+    return
+  fi
+  if [ -n "${4:-}" ]; then next="checking now"; elif [ "$left" -gt 0 ]; then next="next check in about ${left}s"; else next="next check is due"; fi
+  echo "Updated ${age}s ago · $next · press r to check now"
+}
+# The table: a line per tab, and its pull requests under it when its own words do not name them. A number opens that
+# pull request in the browser.
 stage_board() {
-  local text shown="" key urls url t0
+  local text="" shown="" key urls="" url t0 now at last="" width size tick=0 busy
   trap 'printf "\033[?25h"' EXIT
   while :; do
-    text=$(jq -r --argjson now "$(date +%s)" --argjson width "$(tput cols 2>/dev/null || echo 100)" "$(rules)"'
-      def head: {needs: "\u001b[1;33m  🟠 NEEDS YOU", working: "\u001b[1;36m  🔵 WORKING", waiting: "\u001b[1;34m  ⚪ WAITING", done: "\u001b[1;32m  🟢 DONE", unknown: "\u001b[2m  ⚫ NOT KNOWN"}[.];
-      . as $all | [stages[] as $s | [$all[] | select(.stage == $s)] | select(. != []) | ("", ($s | head) + "\u001b[0m",
-        (.[] | . as $x | .tabs | to_entries[] | (if .key == 0 then "⛵ " + $x.name else "" end) as $n
-          | "    " + $n + (" " * ([27 - ($n | length), 1] | max)) + (.value.say + (if .key == 0 and $x.stage == "working" then ", \((($now - $x.since) / 60) | floor) min" else "" end) | cut([$width - 34, 20] | max))))] | .[]' "$ST/board.json" 2>/dev/null)
-    urls=$(jq -r '[.[] | .links as $l | .tabs[].say | [match("#([0-9]+)"; "g") | .captures[0].string] | .[] | $l[.] // empty] | reduce .[] as $u ([]; if index($u) then . else . + [$u] end) | .[:9][]' "$ST/board.json" 2>/dev/null)
-    [ -z "$urls" ] || text="$text
+    now=$(date +%s)
+    at=$(perl -e 'print +(stat shift)[9] || 0' "$ST/board.json" 2>/dev/null)
+    size=$(stty size 2>/dev/null || echo "30 100")
+    width=${size#* }
+    [ "$width" -gt 0 ] 2>/dev/null || width=100
+    # Read again when it was written, and now and then for the minutes.
+    if [ "$at $size" != "$last" ] || [ $((tick % 15)) = 0 ]; then
+      last="$at $size"
+      text=$(jq -r --argjson now "$now" --argjson width "$width" "$(rules)"'
+        def head: {needs: "\u001b[1;33m  🟠 NEEDS YOU", working: "\u001b[1;36m  🔵 WORKING", waiting: "\u001b[1;34m  ⚪ WAITING", done: "\u001b[1;32m  🟢 DONE", unknown: "\u001b[2m  ⚫ NOT KNOWN"}[.];
+        ([$width - 34, 20] | max) as $room
+        | . as $all | [stages[] as $s | [$all[] | select(.stage == $s)] | select(. != []) | ("", ($s | head) + "\u001b[0m",
+          (.[] | . as $x | .tabs | to_entries[] | (if .key == 0 then "⛵ " + $x.name else "" end) as $n
+            | ("    " + $n + (" " * ([27 - ($n | length), 1] | max)) + (.value.say + (if .key == 0 and $x.stage == "working" then ", \((($now - $x.since) / 60) | floor) min" else "" end) | cut($room))),
+              (.value.under // "" | select(. != "") | "\u001b[2m" + (" " * 34) + cut($room) + "\u001b[0m")))] | .[]' "$ST/board.json" 2>/dev/null)
+      urls=$(jq -r '[.[] | .links as $l | .tabs[] | .say, (.under // "") | [match("#([0-9]+)"; "g") | .captures[0].string] | .[] | $l[.] // empty]
+        | reduce .[] as $u ([]; if index($u) then . else . + [$u] end) | .[:9][]' "$ST/board.json" 2>/dev/null)
+      [ -z "$urls" ] || text="$text
 
 $(printf '%s\n' "$urls" | awk '{ n = split($0, p, "/"); printf "    \033[2m%d\033[0m  open #%s  \033[2m%s\033[0m\n", NR, p[n], $0 }')"
-    if [ "$text" != "$shown" ]; then
-      printf '\033]0;Board\007\033[?25l\033[H\033[2J\033[3J%s\n' "$text"
-      shown=$text
+      if [ "$text $size" != "$shown" ]; then
+        printf '\033]0;Board\007\033[?25l\033[H\033[2J\033[3J%s\n' "$text"
+        shown="$text $size"
+      fi
     fi
+    tick=$((tick + 1))
+    # This line alone every second, so that the table does not flicker.
+    busy=""
+    [ ! -e "$ST/lock" ] || busy=1
+    printf '\033[%d;1H\033[2K  \033[2m%s\033[0m' "$(($(printf '%s\n' "$text" | wc -l) + 2))" \
+      "$(stage_age "$now" "${at:-0}" "$(cat "$ST/next" 2>/dev/null || echo 0)" "$busy")"
     key=""
-    # No key in two seconds, or no terminal any more? A Mac's bash 3.2 answers 1 to both, so the clock tells them apart.
+    # No key in a second, or no terminal any more? A Mac's bash 3.2 answers 1 to both, so the clock tells them apart.
     t0=$SECONDS
-    IFS= read -rsn1 -t 2 key || { [ $((SECONDS - t0)) -ge 1 ] || return 0; }
+    IFS= read -rsn1 -t 1 key || { [ $((SECONDS - t0)) -ge 1 ] || return 0; }
     case "$key" in
+      r | R) "$SELF" stages --round </dev/null >/dev/null 2>&1 & ;;
       [1-9])
         url=$(printf '%s\n' "$urls" | sed -n "${key}p")
-        case "$url" in https://github.com/*) "$REX" open "$url" >/dev/null 2>&1 || open "$url" >/dev/null 2>&1 ;; esac
+        case "$url" in https://github.com/*) open "$url" >/dev/null 2>&1 || "$REX" open "$url" >/dev/null 2>&1 ;; esac
         ;;
     esac
   done

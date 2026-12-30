@@ -44,9 +44,15 @@ def pr: "#\(.number)";
 def why: if .ci == "running" then "CI running" elif .asked > 0 then "in review" else "draft" end;
 def pushed: [.[] | select(.by) | .by] | unique | if length > 0 then " (" + join(", ") + " pushed)" else "" end;
 
+# The open pull requests, for the line under a tab whose own words do not name them all: an agent's question hides them.
+def under($say): [.[] | select(.state == "OPEN")]
+  | if all(.[]; pr as $n | $say | test($n + "\\b")) then "" else
+      (map(pr + " " + (if .ci == "red" then "CI is red" elif .ci == "running" then "CI running" elif .review == "CHANGES_REQUESTED" then "changes asked"
+        elif .review == "APPROVED" then "approved" elif .draft then "draft" elif .asked > 0 then "in review" else "ready" end)) | join("  ")) + pushed end;
+
 # ---- one tab: its agent (or none), its pull requests, how many helpers of that agent are at work
 
-def tab($agent; $prs; $helpers):
+def tab($agent; $prs; $helpers): (
   ([$prs[] | select(.state == "OPEN")]) as $open
   | ("\($helpers) helper\(if $helpers == 1 then "" else "s" end)") as $helped
   | ([$open[] | select(.ci == "red")] | first) as $red
@@ -69,7 +75,8 @@ def tab($agent; $prs; $helpers):
     elif $prs != [] then ([$prs[] | select(.state == "MERGED")] + $prs | first) as $p
       | {stage: "done", rank: 0, say: "🏁 \($p | pr) \($p.state | ascii_downcase)", state: "idle"}
     elif $agent and ($agent.last // "") != "" then {stage: "needs", rank: 2, say: "👀 finished, have a look", state: "idle"}
-    else {stage: "unknown", rank: 0, say: "nothing started yet", state: "idle"} end;
+    else {stage: "unknown", rank: 0, say: "nothing started yet", state: "idle"} end)
+  | .say as $say | .under = ($prs | under($say));
 
 # ---- which tab is which
 
