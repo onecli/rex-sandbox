@@ -166,6 +166,14 @@ has "a round that was killed" '⛵ web [❓ Is this new?]'
 [ ! -e "$T/state/stages/lock" ] || fail "the lock" "still there" "given back"
 echo "ok (one round at a time, and one that was killed does not stop them for good)"
 
+# The board itself, in a terminal of its own, with nobody at the keys.
+if command -v python3 >/dev/null 2>&1; then
+  jcode web false "All done."
+  as 'cmd_stages --round'
+  python3 "$here/test/board.py" "$here" || fail "the board in a terminal" "see above" "open, with the table and its age"
+  echo "ok (the board stays open with no key pressed, shows its table and its age, and ends with its terminal)"
+fi
+
 change '(.sessions[] | select(.label == "🔵 WORKING")) |= (.windows = [{window_id: "wx", "label": "yours"}] | .blocks = [{block_id: "bx", window_id: "wx"}])'
 calls >/dev/null
 as 'cmd_stages off' || fail off "$(cat "$T/err")" "exit 0"

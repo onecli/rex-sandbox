@@ -77,7 +77,7 @@ def under($prs):
   | if all($open[]; pr as $n | $say | test($n + "\\b")) then "" else
       [$open[] | pr + " " + (if .ci == "red" then "CI is red" elif .ci == "running" then "CI running"
         elif .review == "CHANGES_REQUESTED" then "changes asked" elif .review == "APPROVED" then "approved"
-        elif .draft then "draft" elif .asked > 0 then "in review" else "ready" end)] | join("  ") end;
+        elif .draft then "draft" elif .asked > 0 then "in review" else "ready" end)] | join("  ") + ($open | pushed) end;
 
 # ---- which tab is which
 

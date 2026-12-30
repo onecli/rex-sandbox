@@ -94,6 +94,7 @@ under='B([T("a"; "/h")]; [A("a"; "Go on?"; false; null)]; [P(5; "/h"), (P(6; "/h
 is "an agent asks: its pull requests are in a line of their own" "$under | box | .tabs[0] | .say + \" / \" + .under" '❓ Go on? / #5 ready  #6 CI running'
 is "a tab that names them all has no such line" 'B([T("a"; "/h")]; [A("a"; "ok"; false; null)]; [P(5; "/h")]) | box | .tabs[0].under | tostring' ''
 is "#51 is not #5" '[P(5; "/h")] as $p | "see #51" | under($p)' '#5 ready'
+is "that line says who pushed" '[P(5; "/h"), (P(6; "/h") | .ci = "running" | .by = "guy")] as $p | "Go on?" | under($p)' '#5 ready  #6 CI running (guy pushed)'
 plain='gsub("\u001b\\[[0-9;]*m"; "") | gsub("\u001b\\]8;;[^\u001b]*\u001b\\\\"; "")'
 is "the board: a key before each pull request, and what the keys open" \
   "[$under | box | .since = 0] | board(0; 120) | (.text | $plain | split(\"\\n\") | map(sub(\"^ +\"; \"\")) | join(\"|\")) + \" => \" + (.urls | join(\",\"))" \
