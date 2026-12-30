@@ -651,9 +651,9 @@ new shells.
 **Putting a session away** (30 December, the Mac's Rex server 1.1.0-preview.4 under the Rex app 1.0.2, Rex
 1.0.1 in the sandbox): a session with two tabs, a jcode conversation and a shell in `/tmp` under a tab named by
 hand. Put away while awake (4 seconds) and while asleep (2 seconds, without waking it). Brought back by Enter in
-its tab in `Done` (both tabs were there 7 and 25 seconds later, in two runs), by `back`, which is what **Open**
-runs (it answered at once, and both tabs were there 14 and 31 seconds later), and by `wake` (6 and 10 seconds).
-Each time the conversation was the one of before, the shell was in `/tmp`, the tab had its name, `Done` closed
+its tab in `Done` (both tabs were there 25 seconds later), by `back`, which is what **Open**
+runs (it answered at once, and both tabs were there 31 seconds later), and by `wake` (10 seconds).
+All three restored the original conversation. The shell was in `/tmp`, the tab had its name, `Done` closed
 with its last tab, and no terminal of before was left running in the sandbox. Deleted while put away: its tab
 went, and `Done` with it. And a sandbox with a terminal of an older session still running inside, with a
 conversation of its own, which is what a restart of your computer leaves behind: put away asleep and brought

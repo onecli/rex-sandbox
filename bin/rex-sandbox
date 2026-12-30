@@ -1305,6 +1305,8 @@ away_open() { # name hostid
         --arg notes "$(cat "$key.asleep" 2>/dev/null)" --arg programs "$(cat "$key.programs" 2>/dev/null)" '
         def pairs: [split("\n")[] | select(test("^[^ ]+ [^ ]+$")) | split(" ") | {key: .[0], value: .[1]}] | from_entries;
         ($notes | pairs) as $note | ($programs | pairs) as $program
+        | if all($b.blocks[]; (.host == $h and .flavor == "com.superlogical.terminal.shell") or
+            (.block_id as $id | any($note[]; . == $id))) then . else error("mixed session") end
         | [($v.windows // [])[] | .window_id] as $order
         | ($b.blocks | map({key: .block_id, value: .window_id}) | from_entries) as $in
         | [$b.blocks[] | select(.host == $h and .flavor == "com.superlogical.terminal.shell")
@@ -1315,6 +1317,7 @@ away_open() { # name hostid
         | sort_by(.rank == null, .rank, .block)
         | {tabs: map({block: .block, label: .label, program: .program}),
            active: ((map(.window) | index($v.active_window_id // "")) // 0)}' 2>/dev/null)
+      [ -n "$part" ] || return 1
       out=$(jq -cn --argjson o "$out" --argjson p "${part:-null}" --arg s "$s" \
         '$o | .sessions += [$s] | if $p then .active = (.tabs | length) + $p.active | .tabs += $p.tabs else . end')
     elif [ -n "$(rex_named "$name" | grep -xF "$s")" ] &&
@@ -1373,7 +1376,7 @@ $(provider_info "$id")
 EOF
   [ "$state" != gone ] || die "the sandbox of $name no longer exists. Remove it with: rex-sandbox delete $name --yes"
   hid=$("$REX" api call hosts.list 2>/dev/null | jq -r --arg l "$name" '[.hosts[]? | select(.label == $l) | .id][0] // empty')
-  open=$(away_open "$name" "$hid")
+  open=$(away_open "$name" "$hid") || die "cannot put away $name: check for unrelated tabs in its session"
   n=$(printf '%s' "$open" | jq '.tabs | length' 2>/dev/null)
   # (Put away before, with nothing of it open since: what it had then is what comes back.)
   if [ "${n:-0}" -gt 0 ] || [ -z "$was" ]; then
@@ -1464,6 +1467,7 @@ cmd_back() {
     return 0
   fi
   need jq
+  [ "$(host_tabs_probe)" = yes ] || die "bringing $name back needs Rex 1.1 or later, as putting it away did"
   # The note in DONE runs this, and its tab is closed here when the session turns out to be open: not a reason to
   # stop halfway.
   trap '' HUP
@@ -1482,7 +1486,7 @@ cmd_back() {
   done
   if [ -z "$sid" ]; then
     door=$(jq -cn --arg n "$name" --arg self "$SELF" --arg p "$(jq -r '.tabs[0].program // empty' "$f" 2>/dev/null)" --argjson env "$(own_env)" \
-      '{block: {flavor: "com.superlogical.terminal.shell", label: ("Waking " + $n), options: {shell: "none", command: [$self, "asleep", $n, $p], env: ($env + {REX_SANDBOX_TAB_GO: "1"})}}}')
+      '{block: {flavor: "com.superlogical.terminal.shell", label: ("Waking " + $n), options: {shell: "none", command: [$self, "asleep", $n, $p], env: ($env + {REX_SANDBOX_TAB_GO: (now | floor | tostring)})}}}')
     if [ -n "$empty" ]; then
       # One of its name with no tab left, as after a try that failed: filled again.
       sid=$empty
@@ -1575,7 +1579,9 @@ EOF
 # The note that "tabs" puts in the place of a terminal whose sandbox fell asleep, on this computer. Enter wakes
 # the sandbox. "tabs" then gives the terminal its place back and closes this. When none of them is left,
 # a new terminal in the sandbox takes this one's place. As the first tab of a session that comes back from DONE
-# (cmd_back, which sets REX_SANDBOX_TAB_GO) it wakes the sandbox at once, and asks for Enter only when that failed.
+# (cmd_back, which sets REX_SANDBOX_TAB_GO to the time) it wakes the sandbox at once, and asks for Enter only when
+# that failed. Only within a minute of that time: Rex starts a tab's command again when its server starts again,
+# and nothing wakes a sandbox by itself.
 cmd_asleep() { # name [program]
   # Rex gives a tab the icon of the program in front, which it knows by the name it was started under. So the note
   # runs under the name of what was open in this terminal. It has to be a job of its own, and no shell: Rex would
@@ -1588,7 +1594,8 @@ cmd_asleep() { # name [program]
   # The watcher and the note of a failed wake are not local on purpose: the exit trap reads them, and under
   # bash 3.2 (a Mac's /bin/bash) a trap that runs at exit no longer sees a function's local variables. Local,
   # the watcher was never stopped and went on after its tab, and the file was never removed.
-  local name=$1 key hid why="" go=${REX_SANDBOX_TAB_GO:-}
+  local name=$1 key hid why="" go=""
+  case ${REX_SANDBOX_TAB_GO:-x} in *[!0-9]*) ;; *) [ $(($(date +%s) - REX_SANDBOX_TAB_GO)) -gt 60 ] || go=1 ;; esac
   ASLEEP_VIEW="" ASLEEP_OUT=""
   have_session "$name"
   ASLEEP_OUT=$(mktemp "${TMPDIR:-/tmp}/rex-sandbox.XXXXXX")

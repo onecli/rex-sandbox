@@ -279,6 +279,9 @@ away() { # [--end] terminal...
   first=$(printf '%s\n' "$theirs" | head -1)
   [ -n "$first" ] || { echo "away 0"; return 0; }
   ours=$(cut -d "$SEP" -f1 "$NOTE" 2>/dev/null | grep -v '^away:' | F=$first LC_ALL=C awk '$0 > ENVIRON["F"]' | LC_ALL=C sort -u)
+  # Never close an extra terminal simply because it started later.
+  # shellcheck disable=SC2086
+  [ "$(set -- $ours; echo $#)" -le "$#" ] || { echo "extra terminals"; return 0; }
   all=$ours
   for t in $theirs; do grep -q "^away:$t$SEP" "$NOTE" 2>/dev/null || need="$need$t "; done
   # shellcheck disable=SC2086 # counted as words

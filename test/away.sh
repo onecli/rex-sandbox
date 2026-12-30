@@ -92,6 +92,16 @@ login block:1105-new "x;touch $tmp/no"
 [ -z "$(ran)" ] && [ ! -e "$tmp/no" ] || fail "a name that is no name" "$(ran)"
 echo "ok (one that stands for nothing that is kept is a plain terminal)"
 
+{
+  open block:2001-r1 before "$home/web" jcode session_a ""
+  open block:2003-r2 before "$home/web" jcode session_b ""
+} >"$note"
+cp "$note" "$tmp/unchanged"
+rm -f "$tmp/rex-asked"
+got=$(remember away --end block:2000-m1)
+[ "$got" = "extra terminals" ] && cmp -s "$note" "$tmp/unchanged" && ! grep -q block.close "$tmp/rex-asked" 2>/dev/null || fail "extra terminals" "$got $(lines)"
+echo "ok (extra remote terminals: no notes changed and no terminals closed)"
+
 open block:2001-r1 before "$home/web" jcode session_a "" >"$note"
 got=$(remember away block:2000-m1 block:2002-m2)
 case "$got" in away*) fail "not as many" "it kept a guess: $got $(lines)" ;; esac
@@ -293,6 +303,11 @@ noted() { jq -c '{active: .active, tabs: .tabs}' "$T/state/sessions/api-fix.away
 tabs_noted='{"active":1,"tabs":[{"block":"ta","label":"","program":"claude"},{"block":"tb","label":"logs","program":""}]}'
 
 fresh
+jq '.sessions[1].blocks += .sessions[0].blocks' "$T/rex.json" >"$T/rex.new" && mv "$T/rex.new" "$T/rex.json"
+! as 'cmd_away api-fix' && grep -q 'unrelated tabs' "$T/err" && [ -z "$(calls)" ] || fail "mixed session" "$(calls)"
+echo "ok (a session containing another terminal stays open)"
+
+fresh
 as 'cmd_away api-fix --json' || fail "away" "$(cat "$T/err")"
 [ "$(cat "$T/out")" = '{"name":"api-fix","state":"away","tabs":2,"done_session_id":"s1"}' ] || fail "away" "it answered: $(cat "$T/out")"
 [ "$(calls)" = "in the sandbox: away ta tb,create Done: ⛵ api-fix Away api-fix,kill ⛵ api-fix,stop," ] || fail "away" "$(calls)"
@@ -370,20 +385,30 @@ rm -f "$T/calls"
 as 'cmd_back api-fix --json' || fail "back" "$(cat "$T/err")"
 [ "$(cat "$T/out")" = '{"name":"api-fix","away":true,"session_id":"s4"}' ] || fail "back" "it answered: $(cat "$T/out")"
 [ "$(calls)" = "create ⛵ api-fix: - Waking api-fix,move ⛵ api-fix before Done,self tabs --start," ] || fail "back" "$(calls)"
-rex_has --arg self "$T/self" '.sessions | map(.label) == ["mine", "⛵ web", "⛵ api-fix", "Done"] and (.[2].blocks[0] | .command == [$self, "asleep", "api-fix", "claude"] and .env.REX_SANDBOX_TAB_GO == "1")' ||
+rex_has --arg self "$T/self" --argjson now "$(date +%s)" '.sessions | map(.label) == ["mine", "⛵ web", "⛵ api-fix", "Done"] and (.[2].blocks[0] | .command == [$self, "asleep", "api-fix", "claude"]
+  and ((.env.REX_SANDBOX_TAB_GO | tonumber) - $now | fabs) < 30)' ||
   fail "back" "$(jq -c '.sessions[2]' "$T/rex.json")"
 echo "ok (back: its own session again, before Done, with a tab that wakes the sandbox at once)"
 rm -f "$T/calls"
 as 'cmd_back api-fix --json' && [ "$(cat "$T/out")" = '{"name":"api-fix","away":true,"session_id":"s4"}' ] && [ "$(calls)" = "self tabs --start," ] || fail "back, twice" "$(cat "$T/out") $(calls)"
 as 'cmd_back web --json' && [ "$(cat "$T/out")" = '{"name":"web","away":false}' ] || fail "back, not away" "$(cat "$T/out")"
 echo "ok (asked twice it is the same session, and one that is not put away is left to wake)"
+rm -f "$T/calls"
+! as 'TABS=sandbox; cmd_back api-fix' && grep -q 'needs Rex 1.1' "$T/err" && [ -z "$(calls)" ] || fail "back, an older Rex" "$(cat "$T/err") $(calls)"
+echo "ok (with a Rex that has no tabs on other hosts it is not brought back halfway)"
 
 # That tab wakes the sandbox at once, and asks for nothing.
 rm -f "$T/calls"
-as 'export REX_SANDBOX_TAB_GO=1 REX_BLOCK=b6; cmd_asleep api-fix' </dev/null || fail "the tab that wakes it" "$(cat "$T/err")"
+as 'export REX_SANDBOX_TAB_GO=$(date +%s) REX_BLOCK=b6; cmd_asleep api-fix' </dev/null || fail "the tab that wakes it" "$(cat "$T/err")"
 for _ in 1 2 3 4 5 6 7 8 9 10; do [ -s "$T/calls" ] && break; command sleep 0.2; done
 [ "$(calls)" = "self wake api-fix --into-tab," ] || fail "the tab that wakes it" "$(calls)"
 echo "ok (the tab that wakes it does so at once, with no key)"
+# Rex starts a tab's command again when its server starts again: by then it only says that the sandbox sleeps.
+rm -f "$T/calls"
+as 'export REX_SANDBOX_TAB_GO=$(($(date +%s) - 3600)) REX_BLOCK=b6; cmd_asleep api-fix' </dev/null || fail "that tab, later" "$(cat "$T/err")"
+command sleep 0.5
+[ -z "$(calls)" ] && grep -q 'api-fix is asleep' "$T/out" || fail "that tab, later" "$(calls) $(cat "$T/out")"
+echo "ok (started again an hour later, as when Rex starts again, it wakes nothing by itself)"
 
 # The wake of that tab ($REX_BLOCK), once the sandbox is awake: Rex has not reached it yet, twice.
 rm -f "$T/calls"
