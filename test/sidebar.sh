@@ -148,6 +148,24 @@ as 'cmd_stages --round'
 has "the board and a heading were closed" 'mine [Window 00000000] / Board [All sandboxes] / 🟠 NEEDS YOU / '
 echo "ok (the board or a heading that was closed is back a round later)"
 
+# The board's last line, by the time of the files.
+fresh() { as "ST=\$T/f; mkdir -p \"\$ST\"; echo '[]' >\"\$ST/board.json\"; : >\"\$ST/began\"; $1; now=\$(date +%s); stage_fresh \$((now + $2))"; got=$(sed -E 's/[0-9]+s/Ns/g' "$T/out"); [ "$got" = "$3" ] || fail "how old the board is" "$got $(cat "$T/err")" "$3"; }
+fresh : 5 'Updated Ns ago · next check in about Ns · press r to check now'
+fresh : 40 'Updated Ns ago · next check is due · press r to check now'
+fresh ': >"$ST/lock"' 5 'Updated Ns ago · checking now · press r to check now'
+fresh 'rm -f "$ST/lock"' 200 '⚠️  Not updated for 3 min, this may be out of date · press r to check now'
+echo "ok (the board says how old it is, when it is looked at next, and when no round came for long)"
+
+jcode web false "Is this new?"
+: >"$T/state/stages/lock"
+as 'cmd_stages --round'
+has "two rounds at once" '⛵ web [✅ #5 ready (guy pushed)]'
+touch -t 202001010000 "$T/state/stages/lock"
+as 'cmd_stages --round'
+has "a round that was killed" '⛵ web [❓ Is this new?]'
+[ ! -e "$T/state/stages/lock" ] || fail "the lock" "still there" "given back"
+echo "ok (one round at a time, and one that was killed does not stop them for good)"
+
 change '(.sessions[] | select(.label == "🔵 WORKING")) |= (.windows = [{window_id: "wx", "label": "yours"}] | .blocks = [{block_id: "bx", window_id: "wx"}])'
 calls >/dev/null
 as 'cmd_stages off' || fail off "$(cat "$T/err")" "exit 0"
