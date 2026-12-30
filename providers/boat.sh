@@ -27,6 +27,8 @@
 #   PROVIDER_NAME                                     optional: what the screens call it. Without it: the file's name
 #   PROVIDER_BILLING                                  optional: a pattern (grep -E and perl) of the address of its
 #                                                     billing page, for the reasons that name it: B then opens it
+#   PROVIDER_KEEPS                                    optional: for how long it keeps a sandbox that is stopped,
+#                                                     in words, for the note of a session that is put away
 #
 # Nothing secret may go through provider_create or provider_run: Boat can keep what commands print.
 # $STATE (rex-sandbox's own folder) is there for a small note of the provider's own.
@@ -41,6 +43,8 @@ PROVIDER_ICON='⛵'
 PROVIDER_NAME=Boat
 # shellcheck disable=SC2034
 PROVIDER_BILLING='https://boat\.dev/[A-Za-z0-9/?=&%._-]*billing[A-Za-z0-9/?=&%._-]*'
+# shellcheck disable=SC2034
+PROVIDER_KEEPS='14 days'
 
 export BOAT_NO_UPDATE=1
 # The account inside a Boat sandbox.

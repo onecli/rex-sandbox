@@ -64,7 +64,8 @@ In Rex, open the command palette (Shift+Cmd+P on a Mac) and type `sandbox`:
 | Action | What it does |
 |---|---|
 | **Sandbox: New Session** | Asks for a name, makes the sandbox, connects it to your vault, opens it. With [your projects](#open-it-in-a-project) set it also asks which one, which agent and what to do |
-| **Sandbox: Sessions…** | Your sessions with their state. Pick one to open it, put it to sleep or delete it |
+| **Sandbox: Sessions…** | Your sessions with their state. Pick one to open it, put it away, put it to sleep or delete it |
+| **Sandbox: Put Away** | The session in front goes into **Done**: its sandbox sleeps, and its row leaves your sidebar ([Putting a session away](#putting-a-session-away)) |
 
 Or from a shell:
 
@@ -74,12 +75,13 @@ rex-sandbox new api-fix --repo acme/api --agent claude --task "Fix the login red
 rex-sandbox list                 # your sessions: awake, asleep, busy or gone
 rex-sandbox wake api-fix         # wake it. Also mends a session that stopped connecting or lost its vault
 rex-sandbox sleep api-fix        # stop it now. Its disk is kept
+rex-sandbox away api-fix         # put it away: it sleeps, and its row moves into Done
 rex-sandbox delete api-fix --yes # end its vault access and delete the sandbox for good
 ssh api-fix.rex-sandbox          # plain ssh works too
 rex-sandbox doctor               # check the setup, and list leftovers
 ```
 
-`new`, `list`, `wake` and `projects` take `--json`.
+`new`, `list`, `wake`, `away` and `projects` take `--json`.
 
 With Rex 1.1 and later a session is a session of your own Rex server, with the sandbox's name, and its tab
 runs in the sandbox, so the `rex` command reaches it like any session of yours. With Rex 1.0 the session is
@@ -88,7 +90,8 @@ on the sandbox's Rex server, which is a Rex host with the session's name:
 
 The actions can be run from a script: `rex do sandbox_new name=api-fix` (also with `repo=`, `agent=` and
 `task=`), and `rex do sandbox_sessions
-name=api-fix` opens that session, waking it first, with no picker. For a list: `rex-sandbox list --json`.
+name=api-fix` opens that session, waking it first, with no picker. `rex do sandbox_away name=api-fix` puts it
+away. For a list: `rex-sandbox list --json`.
 
 ### Open it in a project
 
@@ -263,6 +266,56 @@ and gives the sandbox a new vault session, in about 3 seconds.
 If the watcher itself dies, Boat stops the sandbox 30 minutes later. While you work the watcher keeps
 pushing that timer forward.
 
+## Putting a session away
+
+A session you are done with for now keeps its row in your sidebar, asleep or not. Rex has no folders for
+sessions. What it folds into one row is a session, with its tabs under it. So the folder is a session named
+**Done**, and a session that you put away is a tab in it. It needs Rex 1.1 or later.
+
+```sh
+rex-sandbox away api-fix
+```
+
+or **Put away** under **Sandbox: Sessions…**, or **Sandbox: Put Away** for the session in front. Give that one a
+key with `keys = { away = "cmd+shift+d" }`.
+
+- Its sandbox is stopped, as with `sleep`. One that sleeps already is not woken for it.
+- Its own session is closed, and `Done` gets a tab with its name. `Done` is made for the first one. Fold it in
+  the sidebar and everything you put away is one row.
+- `rex-sandbox list` calls it `away`, and **Sandbox: Sessions…** `put away`.
+- Nothing is closed before its tab in `Done` is there, and while the sandbox is awake nothing is closed before
+  the sandbox has noted what is open in its terminals.
+
+**Bringing it back.** Press Enter in its tab in `Done`, or pick **Open** under **Sandbox: Sessions…**, or run
+`rex-sandbox wake api-fix`. Its row is back at once, before `Done`, with a tab that shows the sandbox waking.
+Then its tabs are there again, in their order:
+
+- each terminal in the folder it was in, with its agent's conversation open, as after a long sleep
+  ([Back to where you were](#sleeping-and-waking)),
+- a tab's name when you gave it one, and the tab that was in front in front.
+
+`Done` loses the tab, and closes with its last one. After Enter in `Done` the Rex app does not go to the row by
+itself: click it. A command may choose what the app shows only with Rex's Remote Control on, which is off
+unless you turn it on. An action of the palette may, which is why **Open** does go there.
+
+What does not come back:
+
+- **What was running.** Putting a session away closes its tabs, and that ends their programs, as closing a tab
+  does. An agent is asked nothing: it is ended, and its conversation is opened again later. What you listed with
+  `remember.sh keep` is in no tab: it runs until the sandbox stops, and starts again as after any sleep.
+- **What was on the screen.** The tabs are new terminals. What an agent said is in its conversation.
+- **Panes.** A tab that was split comes back as one tab for each pane.
+
+A sandbox that is put away is a sandbox that sleeps: Boat keeps it for 14 days ([Good to know](#good-to-know)),
+and its note in `Done` says so. `DONE=Archive` in the config file gives the folder another name. Deleting a
+session that is put away takes its tab out of `Done`.
+
+How it knows which terminal is which: Rex gives a terminal one name on your computer and another in the
+sandbox, made right after the first by the same clock, and a name begins with its time. So the sandbox takes its
+terminals that were named after the session's first one, both in order. When it does not find as many as the
+session has, it keeps nothing and the session is not put away, rather than open a conversation in the wrong
+tab.
+
 ## Settings
 
 Set them in the plugin, as flags, as `REX_SANDBOX_*` variables, or as `KEY=value` lines in
@@ -283,7 +336,7 @@ require("rex_sandbox").setup{
   services = "github,linear",  -- which of its services a session may use. Default: all
   idle_minutes = 30,           -- sleep after this long with nothing happening. Default: 15
   size = "default",            -- the sandbox size at Boat: small, default or large. Default: small
-  keys = { new = "cmd+shift+n", sessions = "cmd+shift+b" },
+  keys = { new = "cmd+shift+n", sessions = "cmd+shift+b", away = "cmd+shift+d" },
 }
 ```
 

@@ -265,6 +265,10 @@ tabs "awake: the provider is not asked every minute" '
 tabs "its own tab is left on this computer" '
   on.block_created({ session_id = "s1" }, { block_id = "a1", flavor = "com.superlogical.terminal.shell", label = "Asleep api-fix" })
   is("asked", asked, 0)'
+tabs "the tab of a session that is put away is left on this computer too" '
+  on.block_created({ session_id = "s1" }, { block_id = "a1", flavor = "com.superlogical.terminal.shell", label = "Away web" })
+  is("asked", asked, 0)
+  is("opened", #opened, 0)'
 
 # ---- what the tab does
 

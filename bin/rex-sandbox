@@ -17,10 +17,12 @@
 #   rex-sandbox tabs [--start]   (started by the plugin) keep every terminal of a sandbox's session in it
 #   rex-sandbox asleep <name>    (opened by "tabs") the note in a sleeping sandbox's tab. Enter wakes it
 #   rex-sandbox away-note <name> (opened by "away") the note of a session in Done. Enter brings it back
+#   rex-sandbox back <name>      (run by that note and by the plugin's Open) a session in Done has its own row
+#                                again at once, with a tab that wakes its sandbox
 #   rex-sandbox paste <name>     (run by the plugin at Cmd+V) send the clipboard's picture or files to the sandbox
 #   rex-sandbox state <name>     awake, asleep, starting or gone, as the provider says
 #
-# Add --json to new, list, wake and projects for one JSON answer on standard output.
+# Add --json to new, list, wake, away, back and projects for one JSON answer on standard output.
 # Settings come from flags, then REX_SANDBOX_* variables, then ~/.config/rex-sandbox/config (KEY=value lines).
 umask 077
 export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
@@ -1431,6 +1433,8 @@ cmd_away_note() { # name [program]
     when=$(jq -r '.at | strflocaltime("%e %b, %H:%M") | sub("^ +"; "")' "$f" 2>/dev/null)
     printf '\n\n   \033[1m%s is put away\033[0m\n\n' "$name"
     printf '   Its sandbox is asleep and costs nothing. Your files are saved.\n'
+    # Not for ever, with a provider that says for how long (PROVIDER_KEEPS).
+    [ -z "${PROVIDER_KEEPS:-}" ] || printf '   %s keeps a sandbox that sleeps for %s. Then its files are gone.\n' "$PROVIDER_NAME" "$PROVIDER_KEEPS"
     [ -z "$when$tabs" ] || printf '   \033[2m%s%s\033[0m\n' "${when:+Put away on $when}" "${tabs:+${when:+, with }$tabs}"
     [ -z "$said" ] || printf '\n   \033[%sm%s\033[0m\n' "$color" "$said"
     printf '\n   \033[1mEnter\033[0m  bring it back, with its tabs and agent conversations\n'
@@ -1927,6 +1931,6 @@ case "$cmd" in
   paste) cmd_paste "$@" ;;
   refresh) cmd_refresh "$@" ;;
   doctor) cmd_doctor "$@" ;;
-  help | -h | --help) sed -n '2,24p' "$SELF" | sed 's/^# \{0,1\}//' ;;
+  help | -h | --help) sed -n '2,26p' "$SELF" | sed 's/^# \{0,1\}//' ;;
   *) die "unknown command $cmd. Try: rex-sandbox help" ;;
 esac
