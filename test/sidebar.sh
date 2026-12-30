@@ -21,6 +21,8 @@ case "$1 $2" in
   "window new") echo "--host HOST"; exit 0 ;;
   "api describe") echo '{"host": 1}'; exit 0 ;;
   "api call") shift 2 ;;
+  "--timeout 4s") shift 5; said "go $*"; exit 0 ;;
+  "open "*) said "open $2"; exit 0 ;;
   *) echo "the pretend rex does not know: $*" >&2; exit 1 ;;
 esac
 m=$1 a=${2:-"{}"}
@@ -39,7 +41,7 @@ case "$m" in
   session.new_window)
     w=$(next w)
     said "tab $(printf '%s' "$a" | jq -r '.window_label + ": " + (.layout.block.options.command[1:] | join(" "))')"
-    put --argjson a "$a" --arg w "$w" '(.sessions[] | select(.session_id == $a.session_id)) |= (.windows += [{window_id: $w, "label": $a.window_label}] | .blocks += [{block_id: "b\($w)", window_id: $w}])'
+    put --argjson a "$a" --arg w "$w" '(.sessions[] | select(.session_id == $a.session_id)) |= (.windows += [{window_id: $w, "label": $a.window_label}] | .blocks += [{block_id: "b\($w)", window_id: $w, owner: "client:1"}])'
     ;;
   session.set_window_label)
     said "name $(printf '%s' "$a" | jq -r .label)"
@@ -153,7 +155,7 @@ fresh() { as "ST=\$T/f; mkdir -p \"\$ST\"; echo '[]' >\"\$ST/board.json\"; : >\"
 fresh : 5 'Updated Ns ago · next check in about Ns · press r to check now'
 fresh : 40 'Updated Ns ago · next check is due · press r to check now'
 fresh ': >"$ST/lock"' 5 'Updated Ns ago · checking now · press r to check now'
-fresh 'rm -f "$ST/lock"' 200 '⚠️  Not updated for 3 min, this may be out of date · press r to check now'
+fresh 'rm -f "$ST/lock"' 200 '⚠️  Not updated for 3 min, this may be out of date'
 echo "ok (the board says how old it is, when it is looked at next, and when no round came for long)"
 
 jcode web false "Is this new?"
@@ -170,8 +172,8 @@ echo "ok (one round at a time, and one that was killed does not stop them for go
 if command -v python3 >/dev/null 2>&1; then
   jcode web false "All done."
   as 'cmd_stages --round'
-  python3 "$here/test/board.py" "$here" || fail "the board in a terminal" "see above" "open, with the table and its age"
-  echo "ok (the board stays open with no key pressed, shows its table and its age, and ends with its terminal)"
+  python3 "$here/test/board.py" "$here" || fail "the board in a terminal" "see above" "both widths, and clicks that arrive"
+  echo "ok (the board, wide and on a phone: no line too wide, a click on a name or a pull request arrives, and it ends with its terminal)"
 fi
 
 change '(.sessions[] | select(.label == "🔵 WORKING")) |= (.windows = [{window_id: "wx", "label": "yours"}] | .blocks = [{block_id: "bx", window_id: "wx"}])'

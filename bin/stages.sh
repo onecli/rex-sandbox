@@ -232,53 +232,92 @@ EOF
 
 # The board's last line: how old it is, by when it was last written, and when it is looked at next. By what is on disk, so
 # that it is true also when no round comes any more.
-stage_fresh() { # now
+stage_fresh() { # now [narrow]
   local age left then
   [ -f "$ST/board.json" ] || { echo "Nothing was looked at yet"; return; }
   age=$(($1 - $(file_time "$ST/board.json")))
   [ "$age" -ge 0 ] || age=0
   if [ "$age" -ge "$STAGE_OLD" ]; then
-    echo "⚠️  Not updated for $((age / 60)) min, this may be out of date · press r to check now"
+    echo "⚠️  Not updated for $((age / 60)) min, this may be out of date"
     return
   fi
   left=$(($(file_time "$ST/began") + STAGE_EVERY - $1))
   if [ -e "$ST/lock" ]; then then="checking now"
   elif [ "$left" -gt 0 ]; then then="next check in about ${left}s"
   else then="next check is due"; fi
-  echo "Updated ${age}s ago · $then · press r to check now"
+  echo "Updated ${age}s ago · $then$([ -n "${2:-}" ] || echo " · press r to check now")"
+}
+
+# Shows a sandbox's tab in the Rex app that the board is looked at in: the one that has its terminal now, the Mac's or
+# another's. Rex takes such a wish from a program only when Remote Control is on in that app, so a no is explained.
+stage_go() { # session window
+  local client args
+  client=$(api_s session.list_blocks "$(jq -r '.heads.board // empty' "$ST/shown.json" 2>/dev/null)" |
+    jq -r --arg b "${REX_BLOCK:-}" '[.blocks[]? | select($b == "" or .block_id == $b) | .owner // empty][0] // empty')
+  args="session_id=$1"
+  [ -z "$2" ] || args="$args window_id=$2"
+  # shellcheck disable=SC2086 # the arguments, a word each
+  if [ -n "$client" ] && "$REX" --autostart=false --timeout 4s -C "$client" "do" session.select $args >/dev/null 2>&1; then
+    rm -f "$ST/said"
+  else
+    echo "Turn on Remote Control to open tabs (Rex Settings, General, Client Info)" >"$ST/said"
+  fi
+}
+stage_open() { # url
+  case "$1" in https://github.com/*) "$REX" open "$1" >/dev/null 2>&1 || open "$1" >/dev/null 2>&1 ;; esac
+}
+# What the terminal says after an escape: "click <column> <row>" when it is a click, else nothing.
+stage_mouse() {
+  local c rest=""
+  IFS= read -rsn1 -t 1 c && [ "$c" = "[" ] || return 0
+  while IFS= read -rsn1 -t 1 c; do
+    rest=$rest$c
+    case "$c" in [A-Za-z~]) break ;; esac
+    [ "${#rest}" -lt 24 ] || break
+  done
+  # The first button, let go: \033[<0;column;rowm
+  [[ $rest =~ ^\<0\;([0-9]+)\;([0-9]+)m$ ]] && echo "click ${BASH_REMATCH[1]} ${BASH_REMATCH[2]}"
 }
 
 # The table, drawn again when it changes. Its last line alone is drawn every second, so that nothing flickers.
 stage_board() {
-  local now size rows cols drawn="" is got text="" shown="" lines=0 fresh key urls="" url t0 quick=0
-  trap 'printf "\033[?25h"' EXIT
+  local now size rows cols drawn="" is got='{}' text="" shown="" lines=0 fresh key urls="" t0 quick=0 narrow="" said to
+  # The terminal says where it is clicked (1000), in numbers of any size (1006).
+  trap 'printf "\033[?1000l\033[?1006l\033[?25h"' EXIT
+  rm -f "$ST/said"
   while :; do
     now=$(date +%s)
     # (Not tput: asked from here it answers 80, whatever the size.)
     size=$(stty size 2>/dev/null)
     rows=${size% *} cols=${size#* }
     [ "${cols:-0}" -gt 0 ] 2>/dev/null || { rows=40 cols=100; }
+    narrow=""
+    [ "$cols" -ge 90 ] || narrow=1
     # By the minute too, for "at work, 12 min".
     is="$(file_time "$ST/board.json") $size $((now / 60))"
-    if [ "$is" != "$drawn" ] && got=$(jq -c --argjson now "$now" --argjson width "$cols" "$(rules) board(\$now; \$width)" "$ST/board.json" 2>/dev/null) && [ -n "$got" ]; then
+    if [ "$is" != "$drawn" ] && got=$(jq -c --argjson now "$now" --argjson c "$cols" --argjson r "$((rows - 2))" "$(rules) board(\$now; \$c; \$r)" "$ST/board.json" 2>/dev/null) && [ -n "$got" ]; then
       drawn=$is
       text=$(jq -r .text <<<"$got")
       urls=$(jq -r '.urls[]' <<<"$got")
-      [ -z "$urls" ] || text="$text
-
-  "$'\033[2mPress a number to open that pull request in your browser\033[0m'
       if [ "$text $size" != "$shown" ]; then
-        printf '\033]0;Board\007\033[?25l\033[H\033[2J\033[3J%s' "$text"
+        printf '\033]0;Board\007\033[?1000h\033[?1006h\033[?25l\033[H\033[2J\033[3J%s' "$text"
         shown="$text $size"
         lines=$(printf '%s\n' "$text" | wc -l)
-        lines=$((lines + 2))
-        [ "$lines" -le "$rows" ] || lines=$rows
+        lines=$((lines + 1))
+        [ "$lines" -lt "$rows" ] || lines=$((rows - 1))
+        if [ -n "$narrow" ]; then to="Tap a name to open it, a number for its PR"; else to="Click a name to open its tab · click a pull request, or press its number, to open it in your browser"; fi
+        printf '\033[?7l\033[%d;1H\033[2K  \033[2m%s\033[0m\033[?7h' "$lines" "$to"
       fi
     fi
-    fresh=$(stage_fresh "$now")
+    fresh=$(stage_fresh "$now" "$narrow")
+    # What a click had to say, for ten seconds.
+    said=$(cat "$ST/said" 2>/dev/null)
+    if [ -n "$said" ]; then
+      if [ $((now - $(file_time "$ST/said"))) -lt 10 ]; then fresh="⚠️  $said"; else rm -f "$ST/said"; fi
+    fi
     case "$fresh" in ⚠*) key=33 ;; *) key=2 ;; esac
     # (No automatic wrap while it is written: a narrow window cuts it.)
-    printf '\033[?7l\033[%d;1H\033[2K  \033[%sm%s\033[0m\033[?7h' "$lines" "$key" "$fresh"
+    printf '\033[?7l\033[%d;1H\033[2K  \033[%sm%s\033[0m\033[?7h' "$((lines + 1))" "$key" "$fresh"
     key=""
     # No key in a second, or no terminal any more? A Mac's bash 3.2 answers 1 to both, but the second one at once.
     t0=$SECONDS
@@ -287,9 +326,17 @@ stage_board() {
     else quick=$((quick + 1)); [ "$quick" -lt 5 ] || return 0; fi
     case "$key" in
       r | R) ("$SELF" stages --round </dev/null >/dev/null 2>&1 &) ;;
-      [1-9])
-        url=$(printf '%s\n' "$urls" | sed -n "${key}p")
-        case "$url" in https://github.com/*) "$REX" open "$url" >/dev/null 2>&1 || open "$url" >/dev/null 2>&1 ;; esac
+      [1-9]) stage_open "$(printf '%s\n' "$urls" | sed -n "${key}p")" ;;
+      $'\033')
+        read -r _ cols rows <<<"$(stage_mouse)"
+        [ -n "$rows" ] || continue
+        to=$(jq -r --argjson x "$cols" --argjson y "$rows" '[.hits[]? | select(.row == $y and .from <= $x and .to >= $x)][0] // empty
+          | if .url then .url else "\(.session) \(.window // "")" end' <<<"$got")
+        case "$to" in
+          "") ;;
+          https://*) stage_open "$to" ;;
+          *) (stage_go "${to%% *}" "${to#* }" </dev/null >/dev/null 2>&1 &) ;;
+        esac
         ;;
     esac
   done
