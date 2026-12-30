@@ -251,7 +251,7 @@ stage_fresh() { # now
 # Shows a sandbox's tab in the Rex app that the board is looked at in: the one that has its terminal now, the Mac's or
 # another's. Rex takes such a wish from a program only when Remote Control is on in that app, so a no is explained.
 stage_go() { # session window
-  local client args
+  local client args said
   client=$(api_s session.list_blocks "$(jq -r '.heads.board // empty' "$ST/shown.json" 2>/dev/null)" |
     jq -r --arg b "${REX_BLOCK:-}" '[.blocks[]? | select($b == "" or .block_id == $b) | .owner // empty][0] // empty')
   # Nobody has it yet: the only app there is.
@@ -259,12 +259,16 @@ stage_go() { # session window
     jq -r '[.clients[]? | select(.info.kind == "app") | .client_id] | if length == 1 then .[0] else empty end' 2>/dev/null)
   args="session_id=$1"
   [ -z "$2" ] || args="$args window_id=$2"
+  rm -f "$ST/said"
+  [ -n "$client" ] || { echo "No Rex app was found to open the tab in" >"$ST/said"; return; }
   # shellcheck disable=SC2086 # the arguments, a word each
-  if [ -n "$client" ] && "$REX" --autostart=false --timeout 4s -C "$client" "do" session.select $args >/dev/null 2>&1; then
-    rm -f "$ST/said"
-  else
-    echo "Turn on Remote Control to open tabs (Rex Settings, General, Client Info)" >"$ST/said"
-  fi
+  said=$("$REX" --autostart=false --timeout 4s -C "$client" "do" session.select $args 2>&1) && return
+  # An app that is slow to answer has often done it all the same, so only a no is a no.
+  case "$said" in
+    *"not accepting actions"*) echo "Turn on Remote Control to open tabs (Rex Settings, General, Client Info)" >"$ST/said" ;;
+    *"did not answer"*) ;;
+    *) echo "Rex did not open the tab: $(printf '%s' "$said" | head -1 | cut -c1-80)" >"$ST/said" ;;
+  esac
 }
 stage_open() { # url
   case "$1" in https://github.com/*) "$REX" open "$1" >/dev/null 2>&1 || open "$1" >/dev/null 2>&1 ;; esac

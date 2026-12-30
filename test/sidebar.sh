@@ -21,7 +21,7 @@ case "$1 $2" in
   "window new") echo "--host HOST"; exit 0 ;;
   "api describe") echo '{"host": 1}'; exit 0 ;;
   "api call") shift 2 ;;
-  "--timeout 4s") shift 5; said "go $*"; exit 0 ;;
+  "--timeout 4s") shift 5; said "go $*"; [ ! -f "$T/go-says" ] || { cat "$T/go-says"; exit 1; }; exit 0 ;;
   "open "*) said "open $2"; exit 0 ;;
   *) echo "the pretend rex does not know: $*" >&2; exit 1 ;;
 esac
@@ -167,6 +167,19 @@ as 'cmd_stages --round'
 has "a round that was killed" '⛵ web [❓ Is this new?]'
 [ ! -e "$T/state/stages/lock" ] || fail "the lock" "still there" "given back"
 echo "ok (one round at a time, and one that was killed does not stop them for good)"
+
+# What a jump to a tab has to say.
+jump() {
+  echo "$1" >"$T/go-says"
+  as 'stage_go sb wb; cat "$ST/said" 2>/dev/null || echo nothing; rm -f "$ST/said"'
+  got=$(cat "$T/out")
+  case "$got" in "$2"*) ;; *) fail "a jump, $1" "$got $(cat "$T/err")" "$2" ;; esac
+}
+jump 'Error: Rex.app is not accepting actions. Turn on Remote Control in its Settings.' 'Turn on Remote Control'
+jump 'Error: "Mac" did not answer within 4s; the action may still run.' nothing
+jump 'Error: no such session' 'Rex did not open the tab: Error: no such session'
+rm -f "$T/go-says" "$T/calls"
+echo "ok (a jump: only a refusal is called one, and a slow answer is not)"
 
 # The board itself, in a terminal of its own, with nobody at the keys.
 if command -v python3 >/dev/null 2>&1; then
