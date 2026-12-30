@@ -30,18 +30,28 @@ def question:
 
 # ---- pull requests
 
-# From what gh answers for a branch: {number, url, state, draft, asked, review, ci, by}. "by" is who pushed last, when it
-# was not you.
+# From what gh answers for a branch: {number, url, state, draft, asked, review, ci, by, with}. "by" is who pushed last, when it
+# was not you. "with" is who has your pull request in hand though nobody was asked: a teammate who pushed last, or who
+# reviewed after the last push. A bot has nothing in hand, and what somebody else opened waits for you.
 def pulls($me; $repo; $branch; $dir):
   [.[] | {number, url, state, draft: .isDraft, asked: ((.reviewRequests // []) | length), review: (.reviewDecision // ""),
     ci: ([(.statusCheckRollup // [])[] | (.conclusion // "") as $c | if $c != "" then $c else (.state // "") end]
       | if any(.[]; . == "FAILURE" or . == "ERROR" or . == "TIMED_OUT") then "red"
         elif any(.[]; . == "" or . == "PENDING" or . == "IN_PROGRESS" or . == "QUEUED" or . == "EXPECTED") then "running" else "green" end),
     by: (((.commits // []) | last | .authors // [] | first | .login // "") | if . == "" or . == $me then null else . end),
+    with: (((.commits // []) | last // {}) as $c | ($c.authors // [] | first | .login // "") as $by
+      | if $me == "" or (.author.login // "") != $me then null
+        elif $by != "" and $by != $me and ($by | endswith("[bot]") | not) then $by
+        else [(.latestReviews // [])[]
+            | select((.authorAssociation // "") as $a | ["OWNER", "MEMBER", "COLLABORATOR"] | index($a))
+            | select((.author.login // "") != $me and .state != "DISMISSED" and (.submittedAt // "") > ($c.committedDate // ""))
+            | .author.login] | last end),
     of: [$repo, $branch], dir: $dir}];
 
 def pr: "#\(.number)";
-def why: if .ci == "running" then "CI running" elif .asked > 0 then "in review" else "draft" end;
+def held: .asked > 0 or (.with != null and (.draft | not));
+def review: "in review" + (if .with and .by == null then " by " + .with else "" end);
+def why: if .ci == "running" then "CI running" elif held then review else "draft" end;
 def pushed: [.[] | select(.by) | .by] | unique | if length > 0 then " (" + join(", ") + " pushed)" else "" end;
 
 # ---- one tab: its agent (or none), its pull requests, how many helpers of that agent are at work
@@ -52,8 +62,8 @@ def tab($agent; $prs; $helpers):
   | ([$open[] | select(.ci == "red")] | first) as $red
   | ([$open[] | select(.review == "CHANGES_REQUESTED")] | first) as $changes
   | ([$open[] | select(.review == "APPROVED" and .ci == "green" and (.draft | not))] | first) as $approved
-  # Green, not a draft, and nobody was asked to look: it waits for you, not for a review.
-  | [$open[] | select(.ci == "green" and (.draft | not) and .asked == 0)] as $ready
+  # Green, not a draft, and nobody else has it in hand: it waits for you, not for a review.
+  | [$open[] | select(.ci == "green" and (.draft | not) and (held | not))] as $ready
   | ([$open[] | select(. as $p | any($ready[]; .number == $p.number) | not)] | map("\(pr) \(why)") | join(", ")) as $rest
   | (if $agent and ($agent.busy | not) then $agent.asks // ($agent.last | question) else null end) as $asks
   | if $asks then {stage: "needs", rank: 0, say: "❓ \($asks)", state: "blocked:kind=question"}
@@ -77,7 +87,7 @@ def under($prs):
   | if all($open[]; pr as $n | $say | test($n + "\\b")) then "" else
       [$open[] | pr + " " + (if .ci == "red" then "CI is red" elif .ci == "running" then "CI running"
         elif .review == "CHANGES_REQUESTED" then "changes asked" elif .review == "APPROVED" then "approved"
-        elif .draft then "draft" elif .asked > 0 then "in review" else "ready" end)] | join("  ") + ($open | pushed) end;
+        elif .draft then "draft" elif held then review else "ready" end)] | join("  ") + ($open | pushed) end;
 
 # ---- which tab is which
 

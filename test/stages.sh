@@ -69,6 +69,24 @@ gh='[{number: 5, url: "u", state: "OPEN", isDraft: false, reviewRequests: [], re
 is "what gh answers: a check that still runs, and a push that was not yours" "$gh | pulls(\"me\"; \"o/r\"; \"b\"; \"/h\") | .[0] | \"\\(.ci) \\(.by)\"" 'running guy'
 is "your own push is not news" "$gh | pulls(\"guy\"; \"o/r\"; \"b\"; \"/h\") | .[0].by | tostring" 'null'
 
+is "a teammate has it in hand: in review, though nobody was asked" \
+  'B([T("a"; "/h")]; [A("a"; "ok"; false; null)]; [(P(5; "/h") | .by = "guy" | .with = "guy"), (P(6; "/h") | .with = "ann")]) | box | show' \
+  'waiting: w1 🕐 #5 in review, #6 in review by ann (guy pushed)'
+is "approved or red, it is yours again" \
+  '[{review: "APPROVED"}, {ci: "red"}] | map(. as $x | B([T("a"; "/h")]; [A("a"; "ok"; false; null)]; [P(5; "/h") + {with: "guy"} + $x]) | box | show) | join(" / ")' \
+  'needs: w1 ✅ #5 approved, merge? / needs: w1 ⚠️ #5 CI is red'
+# with <what> <who opened it> <who pushed last> <who reviewed> <their association> <when> <who has it>
+with() {
+  is "$1" "[{number: 5, author: {login: \"$2\"}, commits: [{committedDate: \"2026-01-02\", authors: [{login: \"$3\"}]}],
+    latestReviews: [{author: {login: \"$4\"}, authorAssociation: \"$5\", state: \"COMMENTED\", submittedAt: \"$6\"}]}] | pulls(\"me\"; \"o/r\"; \"b\"; \"/h\") | .[0].with | tostring" "$7"
+}
+with "in hand: a teammate pushed last" me guy x NONE 2026-01-01 guy
+with "in hand: a teammate reviewed after your push" me me guy MEMBER 2026-01-03 guy
+with "your push after a review takes it back" me me guy MEMBER 2026-01-01 null
+with "a bot that reviews has nothing in hand" me me greptile-apps NONE 2026-01-03 null
+with "a bot that pushes has nothing in hand" me 'fix[bot]' x NONE 2026-01-01 null
+with "what somebody else opened waits for you" guy guy x NONE 2026-01-01 null
+
 # ---- agents that tell Rex themselves
 claude='B([(T(""; "/h") | .kind = "claude")]; []; [])'
 is "Claude Code asks" \

@@ -50,7 +50,7 @@ stage_pulls() { # name me repos.json
   while IFS=$'\037' read -r repo branch dir; do
     case "$branch" in "" | main | master) continue ;; esac
     if got=$(gh pr list -R "$repo" --head "$branch" --state all --limit 1 \
-      --json number,url,state,isDraft,reviewDecision,reviewRequests,statusCheckRollup,commits 2>/dev/null) && [ -n "$got" ]; then
+      --json number,url,state,isDraft,author,reviewDecision,reviewRequests,latestReviews,statusCheckRollup,commits 2>/dev/null) && [ -n "$got" ]; then
       printf '%s' "$got" | jq -c --arg me "$me" --arg r "$repo" --arg b "$branch" --arg d "$dir" "$(rules) pulls(\$me; \$r; \$b; \$d)"
     else
       printf '%s' "${known:-[]}" | jq -c --arg r "$repo" --arg b "$branch" '[.[] | select(.of == [$r, $b])]'
