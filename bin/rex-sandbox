@@ -1208,7 +1208,7 @@ cmd_delete() {
   use_rex && "$REX" hosts remove "$name" >/dev/null 2>&1
   # One that was put away: its tab in DONE, and what was noted of its tabs.
   [ ! -f "$STATE/sessions/$name.away" ] || { use_rex && done_drop "$name"; }
-  rm -rf "$STATE/sessions/$name.away.lock"
+  rm -rf "$STATE/sessions/$name.away.lock" "$STATE/sessions/$name.away.open"
   rm -f "$(session_file "$name")" "$STATE/sessions/$name.away" "$STATE/sessions/$name.refused" "$STATE/sessions/$name.waking" "$STATE/sessions/$name".*.asleep "$STATE/sessions/$name".*.programs "$STATE/sessions/$name.project" "$STATE/ssh.d/$name.conf" "$STATE/known_hosts.d/$name"
   echo "$name is deleted"
 }
@@ -1458,16 +1458,16 @@ cmd_away_note() { # name [program]
 # that tab's place (rex_back). For the plugin's Open and for the note in DONE, which may not wait: Rex stops an
 # action's command after 30 seconds. "wake" brings it back too, and waits for it.
 cmd_back() {
-  local name="" a f
+  local name="" a f tries=0 rc
   for a in "$@"; do case "$a" in --json) JSON=1 ;; *) name=$a ;; esac; done
   [ -n "$name" ] || die "usage: rex-sandbox back <name>"
   have_session "$name"
   f=$STATE/sessions/$name.away
-  # Serialize lookup and creation, independently of the longer wake lock.
-  back_locked "$name" "$f"
-}
-back_locked() (
-  local name=$1 f=$2 tries=0 hid s b sid="" empty="" d r door
+  # The note in DONE runs this, and its tab is closed here when the session turns out to be open: not a reason to
+  # stop halfway (HUP).
+  # One at a time, or two that are asked at once each make a session. This shell alone gives the lock back, with no
+  # trap: what runs under it is in a shell of its own, which may stop anywhere. A lock of over two minutes ago was
+  # left by one that was killed.
   trap '' HUP
   [ -z "$(find "$f.open" -maxdepth 0 -mmin +2 2>/dev/null)" ] || rmdir "$f.open" 2>/dev/null
   until mkdir "$f.open" 2>/dev/null; do
@@ -1475,18 +1475,19 @@ back_locked() (
     [ "$tries" -lt 100 ] || die "another open of $name is still running"
     sleep 0.1
   done
-  # Not local: under bash 3.2 a trap that runs at exit no longer sees a function's variables.
-  BACK_LOCK=$f.open
-  trap 'rmdir "$BACK_LOCK" 2>/dev/null || :' EXIT
+  (back_open "$name" "$f")
+  rc=$?
+  rmdir "$f.open" 2>/dev/null
+  return "$rc"
+}
+back_open() { # name file
+  local name=$1 f=$2 hid s b sid="" empty="" d r door
   if [ ! -f "$f" ] || ! use_rex; then
     if [ -n "$JSON" ]; then jq -cn --arg name "$name" '{name: $name, away: false}'; else echo "$name is not put away"; fi
     return 0
   fi
   need jq
   [ "$(host_tabs_probe)" = yes ] || die "bringing $name back needs Rex 1.1 or later, as putting it away did"
-  # The note in DONE runs this, and its tab is closed here when the session turns out to be open: not a reason to
-  # stop halfway.
-  trap '' HUP
   hid=$("$REX" api call hosts.list 2>/dev/null | jq -r --arg l "$name" '[.hosts[]? | select(.label == $l) | .id][0] // empty')
   sid=$(back_partly "$f" "$hid")
   if [ -n "$sid" ]; then
@@ -1530,7 +1531,7 @@ back_locked() (
   else
     echo "$name is coming back, as a row of its own in the Rex app"
   fi
-)
+}
 
 # The session of a sandbox that was put away has its tabs again, now that the sandbox is awake (cmd_wake): a
 # terminal for each one it had, in their order, each told which one it stands for, so that its folder and its

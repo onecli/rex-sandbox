@@ -15,7 +15,8 @@
 # The note, ~/.config/rex-sandbox/open, has a line per terminal, its fields divided by the character 0x1f:
 #   terminal, start of the machine, folder, claude|codex|...|run|"", conversation or command, the agent's options
 # A line whose terminal begins with "away:" is of a session that was put away (rex-sandbox away). Its terminal is
-# closed, and the line waits for the one that stands for it when the session comes back.
+# closed, and the line waits for the one that stands for it when the session comes back. Once taken it begins with
+# "taken:", until the next time: only some of the tabs may have opened, and closed again before the rest did.
 # Its values are data: none of them is ever run as code. The list of "keep", ~/.config/rex-sandbox/keep, is the
 # opposite: a folder and a command per line, there to be run.
 C=$HOME/.config/rex-sandbox
@@ -164,7 +165,7 @@ EOF
   start_kept "$now"
   while IFS= read -r line; do
     # Of a session that was put away: kept until the terminal that stands for it takes it (back).
-    case "$line" in away:*) new="$new$line
+    case "$line" in away:* | taken:*) new="$new$line
 "; continue ;; esac
     case "$seen" in *" ${line%%"$SEP"*} "*) continue ;; esac
     [ $(($(date +%s) - since)) -lt 600 ] || continue
@@ -194,7 +195,7 @@ EOF
   # another: that one is closed, whether the machine slept since or not.
   [ -n "$was" ] || [ "$since" != "$(boot)" ] || return 0
   # Taken out first, so that what does not open is not tried again by every new shell.
-  (lock; umask 077; grep -v "^$block$SEP" "$NOTE" >"$NOTE.new"; mv "$NOTE.new" "$NOTE")
+  (lock; umask 077; { grep -v "^$block$SEP" "$NOTE"; [ -z "$was" ] || printf 'taken:%s\n' "${line#away:}"; } >"$NOTE.new"; mv "$NOTE.new" "$NOTE")
   # A line of before own_path can still have the other name.
   dir=$(own_path "$dir")
   cd "$dir" 2>/dev/null || cd "$HOME" || return 0
@@ -278,7 +279,7 @@ away() { # [--end] terminal...
   theirs=$(printf '%s\n' "$@" | grep -E '^[A-Za-z0-9:_-]+$' | LC_ALL=C sort -u)
   first=$(printf '%s\n' "$theirs" | head -1)
   [ -n "$first" ] || { echo "away 0"; return 0; }
-  ours=$(cut -d "$SEP" -f1 "$NOTE" 2>/dev/null | grep -v '^away:' | F=$first LC_ALL=C awk '$0 > ENVIRON["F"]' | LC_ALL=C sort -u)
+  ours=$(cut -d "$SEP" -f1 "$NOTE" 2>/dev/null | grep -vE '^(away|taken):' | F=$first LC_ALL=C awk '$0 > ENVIRON["F"]' | LC_ALL=C sort -u)
   # Never close an extra terminal simply because it started later.
   # shellcheck disable=SC2086
   [ "$(set -- $ours; echo $#)" -le "$#" ] || { echo "extra terminals"; return 0; }
@@ -297,11 +298,16 @@ away() { # [--end] terminal...
       *" $t "*)
         # The next of ours, in order.
         r=${ours%%$'\n'*}
-        [ -n "$r" ] || continue
-        case "$ours" in *$'\n'*) ours=${ours#*$'\n'} ;; *) ours="" ;; esac
-        line=$(grep "^$r$SEP" "$NOTE" 2>/dev/null | head -1)
+        if [ -n "$r" ]; then
+          case "$ours" in *$'\n'*) ours=${ours#*$'\n'} ;; *) ours="" ;; esac
+          line=$(grep "^$r$SEP" "$NOTE" 2>/dev/null | head -1)
+          gone="$gone $r "
+        else
+          # The one that took its line is gone too, and what was open in it is no longer noted.
+          line=$(grep "^taken:$t$SEP" "$NOTE" 2>/dev/null | head -1)
+          [ -n "$line" ] || continue
+        fi
         line=away:$t$SEP${line#*"$SEP"}
-        gone="$gone $r "
         ;;
       *) line=$(grep "^away:$t$SEP" "$NOTE" 2>/dev/null | head -1) ;;
     esac
@@ -322,7 +328,7 @@ away() { # [--end] terminal...
   fi
   # The lines of other terminals stay as they are. Of these, the kept ones are what is left.
   while IFS= read -r line; do
-    case "$line" in away:*) continue ;; esac
+    case "$line" in away:* | taken:*) continue ;; esac
     case "$gone" in *" ${line%%"$SEP"*} "*) continue ;; esac
     [ -z "$line" ] || new="$new$line
 "

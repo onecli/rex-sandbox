@@ -88,10 +88,18 @@ rm -f "$note.since"
 login block:1101-new block:1000-m1
 [ "$(ran)" = "claude --resume abc-1 --model opus in web" ] || fail "back" "$(ran)"
 grep -q '^at web$' "$tmp/out" || fail "back" "the shell after it is not in its folder: $(cat "$tmp/out")"
-! grep -q 'block:1000-m1' "$note" || fail "back" "the line was not taken: $(lines)"
+! grep -q '^away:block:1000-m1' "$note" || fail "back" "the line was not taken: $(lines)"
 login block:1101-new block:1000-m1
 [ -z "$(ran)" ] || fail "back" "opened twice: $(ran)"
 echo "ok (the terminal that stands for one opens its conversation, in its folder and with its options, once)"
+# Rex refused the second tab, and the session was closed: the first one's line is there for the next try.
+cp "$note" "$tmp/first"
+got=$(remember away --end block:1000-m1 block:1002-m2)
+[ "$got" = "away 2" ] && [ "$(grep -c '^taken:' "$note")" = 0 ] || fail "taken, then closed" "$got $(lines)"
+login block:1102-new block:1000-m1
+[ "$(ran)" = "claude --resume abc-1 --model opus in web" ] || fail "taken, then closed" "$(ran)"
+echo "ok (a tab that was back and closed again before the rest came opens its conversation at the next try)"
+cp "$tmp/first" "$note"
 
 open away:block:1004-m3 now "$home/web" jcode session_z_3 "" >>"$note"
 login block:1103-new block:1004-m3
@@ -463,13 +471,15 @@ jq 'del(.sessions[] | select(.label == "⛵ api-fix"))' "$T/rex.json" >"$T/rex.n
 as 'rex_back api-fix h1' && rex_has '[.sessions[] | select(.label == "⛵ api-fix") | .blocks | length] == [2]' || fail "partial, then closed" "$(calls) $(cat "$T/err")"
 echo "ok (closed when only some of its tabs were back, it comes back with all of them)"
 
-# Two opens at once: one session.
+# Two opens at once: one session. A few times, for what goes wrong here does so rarely.
+for _ in 1 2 3 4 5; do
 fresh
 as 'cmd_away api-fix' || fail "away" "$(cat "$T/err")"
 rm -f "$T/calls"
 as 'sleep() { command sleep "$@"; }; (cmd_back api-fix --json) >"$T/one" & (cmd_back api-fix --json) >"$T/two" & wait' || fail "two opens" "$(cat "$T/err")"
 [ -s "$T/one" ] && cmp -s "$T/one" "$T/two" && rex_has '[.sessions[] | select(.label == "⛵ api-fix")] | length == 1' && [ ! -e "$T/state/sessions/api-fix.away.open" ] ||
   fail "two opens" "$(cat "$T/one" "$T/two" "$T/err") $(calls)"
+done
 echo "ok (opened twice at once, it is one session)"
 
 # Two wakes at once: one brings it back.
