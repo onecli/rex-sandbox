@@ -232,7 +232,7 @@ EOF
 
 # The board's last line: how old it is, by when it was last written, and when it is looked at next. By what is on disk, so
 # that it is true also when no round comes any more.
-stage_fresh() { # now [narrow]
+stage_fresh() { # now
   local age left next
   [ -f "$ST/board.json" ] || { echo "Nothing was looked at yet"; return; }
   age=$(($1 - $(file_time "$ST/board.json")))
@@ -243,9 +243,9 @@ stage_fresh() { # now [narrow]
   fi
   left=$(($(file_time "$ST/began") + STAGE_EVERY - $1))
   if [ -e "$ST/lock" ]; then next="checking now"
-  elif [ "$left" -gt 0 ]; then next="next check in about ${left}s"
-  else next="next check is due"; fi
-  echo "Updated ${age}s ago · $next$([ -n "${2:-}" ] || echo " · press r to check now")"
+  elif [ "$left" -gt 0 ]; then next="next in ${left}s"
+  else next="next is due"; fi
+  echo "Updated ${age}s ago · $next"
 }
 
 # Shows a sandbox's tab in the Rex app that the board is looked at in: the one that has its terminal now, the Mac's or
@@ -284,7 +284,7 @@ stage_mouse() {
 
 # The table, drawn again when it changes. Its last line alone is drawn every second, so that nothing flickers.
 stage_board() {
-  local now size rows cols drawn="" is got='{}' text="" shown="" lines=0 fresh key urls="" t0 quick=0 narrow="" edge said to
+  local now size rows cols drawn="" is got='{}' text="" shown="" lines=0 fresh key urls="" t0 quick=0 edge said to
   # The terminal says where it is clicked (1000), in numbers of any size (1006).
   trap 'printf "\033[?1000l\033[?1006l\033[?25h"' EXIT
   rm -f "$ST/said"
@@ -294,9 +294,8 @@ stage_board() {
     size=$(stty size 2>/dev/null)
     rows=${size% *} cols=${size#* }
     [ "${cols:-0}" -gt 0 ] 2>/dev/null || { rows=40 cols=100; }
-    narrow=""
     edge="  "
-    [ "$cols" -ge 90 ] || { narrow=1 edge=" "; }
+    [ "$cols" -ge 90 ] || edge=" "
     # By the minute too, for "at work, 12 min".
     is="$(file_time "$ST/board.json") $size $((now / 60))"
     if [ "$is" != "$drawn" ] && got=$(jq -c --argjson now "$now" --argjson c "$cols" --argjson r "$((rows - 2))" "$(rules) board(\$now; \$c; \$r)" "$ST/board.json" 2>/dev/null) && [ -n "$got" ]; then
@@ -307,14 +306,14 @@ stage_board() {
         printf '\033]0;Board\007\033[?1000h\033[?1006h\033[?25l\033[H\033[2J\033[3J%s' "$text"
         shown="$text $size"
         lines=$(printf '%s\n' "$text" | wc -l)
-        # (The air at the end of the table went with the command substitution.)
-        lines=$((lines + 2))
-        [ "$lines" -lt "$rows" ] || lines=$((rows - 1))
-        if [ -n "$narrow" ]; then to="Name: opens its tab. Number: its pull request"; else to="Click a name to open its tab · click a pull request, or press its number, to open it in your browser"; fi
-        printf '\033[?7l\033[%d;1H\033[2K%s\033[2m%s\033[0m\033[?7h' "$lines" "$edge" "$to"
+        # Under two lines of air: how old it is (below, every second), and two lines that say what the keys do.
+        lines=$((lines + 3))
+        [ "$lines" -le "$((rows - 2))" ] || lines=$((rows - 2))
+        printf '\033[?7l\033[%d;1H%s\033[2mr      check now\033[0m\033[%d;1H%s\033[2mclick  a name or a pull request to open it\033[0m\033[?7h' \
+          "$((lines + 1))" "$edge" "$((lines + 2))" "$edge"
       fi
     fi
-    fresh=$(stage_fresh "$now" "$narrow")
+    fresh=$(stage_fresh "$now")
     # What a click had to say, for ten seconds.
     said=$(cat "$ST/said" 2>/dev/null)
     if [ -n "$said" ]; then
@@ -322,7 +321,7 @@ stage_board() {
     fi
     case "$fresh" in ⚠*) key=33 ;; *) key=2 ;; esac
     # (No automatic wrap while it is written: a narrow window cuts it.)
-    printf '\033[?7l\033[%d;1H\033[2K%s\033[%sm%s\033[0m\033[?7h' "$((lines + 1))" "$edge" "$key" "$fresh"
+    printf '\033[?7l\033[%d;1H\033[2K%s\033[%sm%s\033[0m\033[?7h' "$lines" "$edge" "$key" "$fresh"
     key=""
     # No key in a second, or no terminal any more? A Mac's bash 3.2 answers 1 to both, but the second one at once.
     t0=$SECONDS

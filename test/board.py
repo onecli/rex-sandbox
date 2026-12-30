@@ -65,8 +65,9 @@ def board(cols, rows):
     for word in ("NEEDS YOU", "#5"):
         if not any(word in l for l in lines):
             bad.append("%s: no %s in %r" % (name, word, lines))
-    if "Updated" not in out.decode(errors="replace"):
-        bad.append(name + ": it does not say how old it is")
+    for word in ("Updated", "check now", "a name or a pull request"):
+        if word not in out.decode(errors="replace"):
+            bad.append("%s: the lines at the bottom do not say: %s" % (name, word))
     bad.extend("%s: %d wide: %r" % (name, wide(l), l) for l in lines if wide(l) > cols)
 
     def click(word):

@@ -152,9 +152,9 @@ echo "ok (the board or a heading that was closed is back a round later)"
 
 # The board's last line, by the time of the files.
 fresh() { as "ST=\$T/f; mkdir -p \"\$ST\"; echo '[]' >\"\$ST/board.json\"; : >\"\$ST/began\"; $1; now=\$(date +%s); stage_fresh \$((now + $2))"; got=$(sed -E 's/[0-9]+s/Ns/g' "$T/out"); [ "$got" = "$3" ] || fail "how old the board is" "$got $(cat "$T/err")" "$3"; }
-fresh : 5 'Updated Ns ago · next check in about Ns · press r to check now'
-fresh : 40 'Updated Ns ago · next check is due · press r to check now'
-fresh ': >"$ST/lock"' 5 'Updated Ns ago · checking now · press r to check now'
+fresh : 5 'Updated Ns ago · next in Ns'
+fresh : 40 'Updated Ns ago · next is due'
+fresh ': >"$ST/lock"' 5 'Updated Ns ago · checking now'
 fresh 'rm -f "$ST/lock"' 200 '⚠️  Not updated for 3 min, this may be out of date'
 echo "ok (the board says how old it is, when it is looked at next, and when no round came for long)"
 

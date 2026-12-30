@@ -204,7 +204,7 @@ def board($now; $columns; $rows):
       [stages[] as $s | [$all[] | select(.stage == $s)] | select(. != []) | ($s | head) as $h
         | [[]] + [[{s: blank($edge), style: "0", to: null}, {s: $h[1], style: $h[0], to: null}, {s: "  \(length)", style: "2", to: null}]]
           + (if $air then [[]] else [] end) + ([.[] | one + (if $air then [[]] else [] end)] | add)] | add // [];
-  # (Two lines at the bottom are the board's own.)
+  # (The lines at the bottom are the board's own: three, and air.)
   table(true) as $airy | (if ($airy | length) + 3 <= $rows then $airy else table(false) end)
   | (if length + 3 > $rows then .[:([$rows - 4, 1] | max)] + [[{s: "\(blank($edge))… and more. Make the window taller to see it", style: "2", to: null}]] else . end)
   | {text: ([.[] | [.[] | if .to.url then "\u001b]8;;\(.to.url)\u001b\\\u001b[\(.style)m\(.s)\u001b[0m\u001b]8;;\u001b\\" elif .style == "0" then .s else "\u001b[\(.style)m\(.s)\u001b[0m" end] | add // ""] | join("\n")),
