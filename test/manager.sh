@@ -37,6 +37,13 @@ case "$m" in
     jq --argjson a "$a" '.sessions += [{session_id: "sm", "label": $a.label, blocks: []}]' "$J" >"$J.new" && mv "$J.new" "$J"
     echo '{"session_id": "sm"}'
     ;;
+  session.transfer_window)
+    said "move $(printf '%s' "$a" | jq -r '.window_id + " to " + .to_session_id')"
+    jq --argjson a "$a" '[.sessions[] | select(.session_id == $a.session_id) | .blocks[] | select(.window_id == $a.window_id)] as $x
+      | (.sessions[] | select(.session_id == $a.session_id) | .blocks) |= map(select(.window_id != $a.window_id))
+      | (.sessions[] | select(.session_id == $a.to_session_id) | .blocks) += $x' "$J" >"$J.new" && mv "$J.new" "$J"
+    echo '{}'
+    ;;
   session.new_window)
     said "tab $(printf '%s' "$a" | jq -r '.window_label + ": " + (.layout.block.options.command[3:] | join(" ")) + " in " + (.layout.block.options.cwd | sub(".*/"; ""))')"
     jq --argjson a "$a" '(.sessions[] | select(.session_id == $a.session_id) | .blocks) += [{block_id: "agent", window_id: "wm"}]' "$J" >"$J.new" && mv "$J.new" "$J"
@@ -178,10 +185,17 @@ has "and all that needs someone" "$out" "[Board] api: ⚠️ #5 CI is red"
 jq 'del(.sessions[].blocks[] | select(.block_id == "view"))' "$T/rex.json" >"$T/x" && mv "$T/x" "$T/rex.json"
 as 'manager_round'
 is "only your instructions were closed: they are back, and the agent is the same" "$(calls)" "split above agent: /self manager --show,"
-as 'cmd_manager off'
-jq 'del(.sessions[] | select(.session_id == "sm")) | .sessions += [{session_id: "mine", "label": "Manager", blocks: [{block_id: "chat", window_id: "wc"}]}]' "$T/rex.json" >"$T/x" && mv "$T/x" "$T/rex.json"
+# Beside the board, in the session Sandboxes (the board's shown.json says which that is).
+jq '.sessions += [{session_id: "home", "label": "Sandboxes", blocks: [{block_id: "table", window_id: "wt", "label": "Board"}]}]' "$T/rex.json" >"$T/x" && mv "$T/x" "$T/rex.json"
+echo '{"heads": {"board": "home"}}' >"$T/state/stages/shown.json"
 as 'cmd_manager on'
-is "a Manager session of your own gets a tab more, and what is in it is left alone" "$(calls)" "tab Manager: manager $here/bin $T/state jcode in manager,split above agent: /self manager --show,"
+is "open somewhere else: its tab moves beside the board, and the agent is the same" "$(calls) $(cat "$M/tab")" "move wm to home, home agent view"
+as 'cmd_manager on'
+is "once" "$(calls)" ""
+as 'cmd_manager off'
+jq '(.sessions[] | select(.session_id == "home") | .blocks) |= map(select(.block_id == "table"))' "$T/rex.json" >"$T/x" && mv "$T/x" "$T/rex.json"
+as 'cmd_manager on'
+is "a new one opens beside the board" "$(calls) $(cat "$M/tab")" "tab Manager: manager $here/bin $T/state jcode in manager,split above agent: /self manager --show, home agent view"
 calls >/dev/null
 
 # ---- tell and look

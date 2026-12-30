@@ -21,6 +21,8 @@ case "$1 $2" in
   "window new") echo "--host HOST"; exit 0 ;;
   "api describe") echo '{"host": 1}'; exit 0 ;;
   "api call") shift 2 ;;
+  "--timeout 4s") shift 5; said "go $*"; [ ! -f "$T/go-says" ] || { cat "$T/go-says"; exit 1; }; exit 0 ;;
+  "open "*) said "open $2"; exit 0 ;;
   *) echo "the pretend rex does not know: $*" >&2; exit 1 ;;
 esac
 m=$1 a=${2:-"{}"}
@@ -39,7 +41,15 @@ case "$m" in
   session.new_window)
     w=$(next w)
     said "tab $(printf '%s' "$a" | jq -r '.window_label + ": " + (.layout.block.options.command[1:] | join(" "))')"
-    put --argjson a "$a" --arg w "$w" '(.sessions[] | select(.session_id == $a.session_id)) |= (.windows += [{window_id: $w, "label": $a.window_label}] | .blocks += [{block_id: "b\($w)", window_id: $w}])'
+    put --argjson a "$a" --arg w "$w" '(.sessions[] | select(.session_id == $a.session_id)) |= (.windows += [{window_id: $w, "label": $a.window_label}] | .blocks += [{block_id: "b\($w)", window_id: $w, owner: "client:1", "label": $a.layout.block.label}])'
+    jq -cn --arg w "$w" '{window_id: $w, block_ids: ["b" + $w]}'
+    ;;
+  session.move_window)
+    put --argjson a "$a" '(.sessions[] | select(.session_id == $a.session_id) | .windows) |= ((map(select(.window_id == $a.window_id))) as $x | $x + map(select(.window_id != $a.window_id)))'
+    ;;
+  block.close)
+    said "close block"
+    put --argjson a "$a" '(.sessions[] | select(.session_id == $a.session_id)) |= ((.blocks[] | select(.block_id == $a.block_id) | .window_id) as $w | .blocks |= map(select(.block_id != $a.block_id)) | .windows |= map(select(.window_id != $w)))'
     ;;
   session.set_window_label)
     said "name $(printf '%s' "$a" | jq -r .label)"
@@ -111,9 +121,9 @@ jcode api true ""
 jcode web false "Which one?"
 
 as 'cmd_stages on' || fail on "$(cat "$T/err")" "exit 0"
-sees "on" 'mine [Window 00000000] / Board [All sandboxes] / 🟠 NEEDS YOU / ⛵ web [❓ Which one?] / 🔵 WORKING / ⛵ api [⏳ at work] / ⚫ NOT KNOWN / ⛵ old 💤 [not looked at yet (asleep)]'
+sees "on" 'mine [Window 00000000] / Sandboxes [Board] / 🟠 NEEDS YOU / ⛵ web [❓ Which one?] / 🔵 WORKING / ⛵ api [⏳ at work] / ⚫ NOT KNOWN / ⛵ old 💤 [not looked at yet (asleep)]'
 got=$(calls)
-case "$got" in *"tab All sandboxes: stages --board,"*"tell api pts/0 working,"*) ;; *) fail "on" "$got" "the board, and jcode's state told to Rex" ;; esac
+case "$got" in *"tab Board: stages --board,"*"tell api pts/0 working,"*) ;; *) fail "on" "$got" "the board, and jcode's state told to Rex" ;; esac
 echo "ok (on: a heading for each stage, what needs you first, and your own session above, untouched)"
 as 'cmd_stages --round' || fail "a round" "$(cat "$T/err")" "exit 0"
 got=$(calls)
@@ -122,7 +132,7 @@ echo "ok (a round in which nothing changed changes nothing, and writes nothing t
 
 jcode api false "Done."
 as 'cmd_stages --round'
-sees "it finished" 'mine [Window 00000000] / Board [All sandboxes] / 🟠 NEEDS YOU / ⛵ web [❓ Which one?] / ⛵ api [👀 finished, have a look] / ⚫ NOT KNOWN / ⛵ old 💤 [not looked at yet (asleep)]'
+sees "it finished" 'mine [Window 00000000] / Sandboxes [Board] / 🟠 NEEDS YOU / ⛵ web [❓ Which one?] / ⛵ api [👀 finished, have a look] / ⚫ NOT KNOWN / ⛵ old 💤 [not looked at yet (asleep)]'
 echo "ok (its agent finished: it moves, its tab says so, and the empty heading goes)"
 
 change '(.sessions[] | select(.session_id == "sa") | .windows[0].label) = "my name"'
@@ -140,20 +150,25 @@ as 'cmd_stages --round'
 has "GitHub does not answer" '⛵ web [✅ #5 ready (guy pushed)]'
 echo "ok (a pull request and who pushed to it, which stay when GitHub does not answer)"
 
-change '(.sessions[] | select(.label == "Board")) |= (.windows = [] | .blocks = [])'
+change '(.sessions[] | select(.label == "Sandboxes")) |= (.windows = [] | .blocks = [])'
 as 'cmd_stages --round'
-has "the board's tab was closed" 'Board [All sandboxes]'
-change 'del(.sessions[] | select(.label == "Board" or .label == "🟠 NEEDS YOU"))'
+has "the board's tab was closed" 'Sandboxes [Board]'
+change 'del(.sessions[] | select(.label == "Sandboxes" or .label == "🟠 NEEDS YOU"))'
 as 'cmd_stages --round'
-has "the board and a heading were closed" 'mine [Window 00000000] / Board [All sandboxes] / 🟠 NEEDS YOU / '
+has "the board and a heading were closed" 'mine [Window 00000000] / Sandboxes [Board] / 🟠 NEEDS YOU / '
 echo "ok (the board or a heading that was closed is back a round later)"
+# The manager is in the same session (manager.sh): the board's tab comes back beside it, as the first.
+change '(.sessions[] | select(.label == "Sandboxes")) |= (.windows = [{window_id: "wm", "label": "Manager"}] | .blocks = [{block_id: "agent", window_id: "wm", "label": "Manager"}])'
+as 'cmd_stages --round'
+has "the board beside the manager" 'Sandboxes [Board; Manager]'
+echo "ok (closed beside the manager, the board is back as the first tab)"
 
 # The board's last line, by the time of the files.
 fresh() { as "ST=\$T/f; mkdir -p \"\$ST\"; echo '[]' >\"\$ST/board.json\"; : >\"\$ST/began\"; $1; now=\$(date +%s); stage_fresh \$((now + $2))"; got=$(sed -E 's/[0-9]+s/Ns/g' "$T/out"); [ "$got" = "$3" ] || fail "how old the board is" "$got $(cat "$T/err")" "$3"; }
-fresh : 5 'Updated Ns ago · next check in about Ns · press r to check now'
-fresh : 40 'Updated Ns ago · next check is due · press r to check now'
-fresh ': >"$ST/lock"' 5 'Updated Ns ago · checking now · press r to check now'
-fresh 'rm -f "$ST/lock"' 200 '⚠️  Not updated for 3 min, this may be out of date · press r to check now'
+fresh : 5 'Updated Ns ago · next in Ns'
+fresh : 40 'Updated Ns ago · next is due'
+fresh ': >"$ST/lock"' 5 'Updated Ns ago · checking now'
+fresh 'rm -f "$ST/lock"' 200 '⚠️  Not updated for 3 min, this may be out of date'
 echo "ok (the board says how old it is, when it is looked at next, and when no round came for long)"
 
 jcode web false "Is this new?"
@@ -166,21 +181,34 @@ has "a round that was killed" '⛵ web [❓ Is this new?]'
 [ ! -e "$T/state/stages/lock" ] || fail "the lock" "still there" "given back"
 echo "ok (one round at a time, and one that was killed does not stop them for good)"
 
+# What a jump to a tab has to say.
+jump() {
+  echo "$1" >"$T/go-says"
+  as 'stage_go sb wb; cat "$ST/said" 2>/dev/null || echo nothing; rm -f "$ST/said"'
+  got=$(cat "$T/out")
+  case "$got" in "$2"*) ;; *) fail "a jump, $1" "$got $(cat "$T/err")" "$2" ;; esac
+}
+jump 'Error: Rex.app is not accepting actions. Turn on Remote Control in its Settings.' 'Turn on Remote Control'
+jump 'Error: "Mac" did not answer within 4s; the action may still run.' nothing
+jump 'Error: no such session' 'Rex did not open the tab: Error: no such session'
+rm -f "$T/go-says" "$T/calls"
+echo "ok (a jump: only a refusal is called one, and a slow answer is not)"
+
 # The board itself, in a terminal of its own, with nobody at the keys.
 if command -v python3 >/dev/null 2>&1; then
   jcode web false "All done."
   as 'cmd_stages --round'
-  python3 "$here/test/board.py" "$here" || fail "the board in a terminal" "see above" "open, with the table and its age"
-  echo "ok (the board stays open with no key pressed, shows its table and its age, and ends with its terminal)"
+  python3 "$here/test/board.py" "$here" || fail "the board in a terminal" "see above" "both widths, and clicks that arrive"
+  echo "ok (the board, wide and on a phone: no line too wide, a click on a name or a pull request arrives, and it ends with its terminal)"
 fi
 
 change '(.sessions[] | select(.label == "🔵 WORKING")) |= (.windows = [{window_id: "wx", "label": "yours"}] | .blocks = [{block_id: "bx", window_id: "wx"}])'
 calls >/dev/null
 as 'cmd_stages off' || fail off "$(cat "$T/err")" "exit 0"
-sees "off" 'mine [Window 00000000] / ⛵ api [my name] / ⛵ web [Window 0000000b] / ⛵ old 💤 [Window 0000000c] / 🔵 WORKING [yours]'
+sees "off" 'mine [Window 00000000] / ⛵ api [my name] / ⛵ web [Window 0000000b] / ⛵ old 💤 [Window 0000000c] / Sandboxes [Manager] / 🔵 WORKING [yours]'
 got=$(calls)
 case "$got" in *"tell api pts/0 clear,"*) ;; *) fail "off" "$got" "what was told to Rex is taken back" ;; esac
-echo "ok (off: the order and the names are back. Yours stays, and so does a heading in which you opened a tab)"
+echo "ok (off: the order and the names are back. Yours stays, and so do the manager and a heading in which you opened a tab)"
 as 'cmd_stages --round'
 got=$(calls)
 [ -z "$got" ] || fail "a round when off" "$got" "no call"

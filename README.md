@@ -136,8 +136,8 @@ blank to tell the agent yourself. From a shell it is `--repo`, `--agent` (`jcode
 what it is up to. It is off until you turn it on, and needs Rex 1.1.
 
 ```
-Board
-  All sandboxes
+Sandboxes
+  Board
 🟠 NEEDS YOU
 ⛵ api-fix
   ❓ Which database should I use?
@@ -279,7 +279,7 @@ rex-sandbox look api                                                       # the
   `manager/outbox`, to see how often that is before you let it act.
 - A tab of the manager that you closed is opened again within a minute, with a new agent that is told where things
   stand. `rex-sandbox manager off` is what stops it.
-- When you have a session named Manager already, the manager is one tab more in it. Nothing of yours there is touched.
+- Its tab is beside the board, in the session **Sandboxes**. `stages off` closes the board alone, not the manager.
 
 ## Sleeping and waking
 

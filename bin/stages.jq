@@ -154,28 +154,77 @@ def box:
 
 # ---- the board
 
-# The table, from all sandboxes: {text, urls}. A pull request's number is a link, and the key before it opens it too.
+# How many columns a text takes in a terminal: most marks take two, and what only changes the one before it takes none.
+def cols: [explode[] | if . == 65039 or . == 8205 then 0
+    elif (. >= 127744 and . <= 129791) or . == 9203 or . == 9898 or . == 9899 or . == 9925 or . == 9989 or . == 10067 or . == 9888
+      or (. >= 4352 and . <= 4447) or (. >= 11904 and . <= 42191) or (. >= 44032 and . <= 55203) or (. >= 63744 and . <= 64255) or (. >= 65280 and . <= 65376) then 2
+    else 1 end] | add // 0;
+def blank($n): if $n > 0 then " " * $n else "" end;
+
+# A line is a list of pieces, {s, style, to}: "to" is where a click on it goes, {url} or {session, window}.
+def width: [.[].s | cols] | add // 0;
+# The words of a text in lines of <width> columns, <most> lines at most. A pull request's number is a piece of its own.
+def wrap($room; $most; $words; $style; $to):
+  reduce ($words[]) as $w ([[]];
+    (.[-1] | width) as $have | ($w | width) as $need
+    | if $have > 0 and $have + 1 + $need > $room then . + [$w] elif $have > 0 then .[-1] += [{s: " ", style: $style, to: $to}] + $w else .[-1] += $w end)
+  # One word that is wider than the window is cut, and so is what comes after the last line.
+  | map(if width > $room then [{s: ([.[].s] | add | cut($room - 1)), style: $style, to: $to}] else . end)
+  | if length > $most then .[:$most] | .[-1] |= (([.[].s] | add) as $s | [{s: (if ($s | cols) + 1 >= $room then $s[:$room - 3] else $s end + "…"), style: $style, to: $to}]) else . end;
+def words($links; $urls; $style; $to):
+  [split(" ")[] | . as $w | (capture("^(?<a>[^#]*)#(?<n>[0-9]+)(?<z>.*)$") // null) as $m
+    | if $m == null or $links[$m.n] == null then [{s: $w, style: $style, to: $to}]
+      else $links[$m.n] as $u | ($urls | index($u)) as $i
+        | [(if $i then {s: "[\($i + 1)] ", style: "2", to: {url: $u}} else empty end), (if $m.a != "" then {s: $m.a, style: $style, to: $to} else empty end),
+           {s: "#\($m.n)", style: "4", to: {url: $u}}, (if $m.z != "" then {s: $m.z, style: $style, to: $to} else empty end)] end];
+
+# The table, from all sandboxes, for a window of <columns> by <rows>: {text, urls, hits}. "urls" are what the keys 1 to 9
+# open, and "hits" where a click goes: {row, from, to, url} or {row, from, to, session, window}.
+# A wide window has the names on the left and what they say on the right. A narrow one, as a phone, has it all in one
+# column. Each sandbox has a line of air after it, for as long as there is room.
+# (Not $cols and $width: a parameter of that name would hide the function above.)
 # $told is what the manager last told the agent of each sandbox, by its name: {at, text}.
-def board($now; $width; $told):
+def board($now; $columns; $rows; $told):
+  def head: {needs: ["1;33", "🟠 NEEDS YOU"], working: ["1;36", "🔵 WORKING"], waiting: ["1;34", "⚪ WAITING"], done: ["1;32", "🟢 DONE"], unknown: ["2", "⚫ NOT KNOWN"]}[.];
   def numbers: [match("#([0-9]+)"; "g") | .captures[0].string];
-  def head: {needs: "\u001b[1;33m  🟠 NEEDS YOU", working: "\u001b[1;36m  🔵 WORKING", waiting: "\u001b[1;34m  ⚪ WAITING",
-    done: "\u001b[1;32m  🟢 DONE", unknown: "\u001b[2m  ⚫ NOT KNOWN"}[.] + "\u001b[0m";
   . as $all
+  | ($columns >= 90) as $wide
+  | (if $wide then 2 else 1 end) as $edge
+  | (([$all[].name | length] | max // 0) + 6 | if . < 24 then 24 elif . > 36 then 36 else . end) as $left
+  | (if $wide then $edge + 2 + $left else $edge + 3 end) as $in
+  | ([$columns - $in - 2, 100] | min | if . < 12 then 12 else . end) as $room
   | (reduce ($all[] | .links as $l | .tabs[] | .say, (.under // "") | numbers[] | $l[.] // empty) as $u ([];
       if index($u) then . else . + [$u] end) | .[:9]) as $urls
-  # Cut before the keys are put in, with room left for them.
-  | def linked($l; $room): (numbers | length) as $n | cut([$room - 4 * $n, 20] | max)
-      | gsub("#(?<n>[0-9]+)"; .n as $n | $l[$n] as $u | if $u == null then "#" + $n else
-          ($urls | index($u)) as $i | (if $i == null then "" else "\u001b[2m[\($i + 1)]\u001b[22m " end)
-          + "\u001b]8;;\($u)\u001b\\\u001b[4m#\($n)\u001b[24m\u001b]8;;\u001b\\" end);
-  [stages[] as $s | [$all[] | select(.stage == $s)] | select(. != []) | "", ($s | head), (.[] | . as $x | (.tabs | to_entries[]
-      # (The boat is one character and two columns wide.)
-      | (if .key == 0 then "⛵ " + $x.name else "" end) as $n
-      | "    " + $n + (" " * ([(if .key == 0 then 27 else 28 end) - ($n | length), 1] | max))
-          + (.value.say + (if .key == 0 and $x.stage == "working" then ", \((($now - $x.since) / 60) | floor) min" else "" end) | linked($x.links; $width - 34)),
-        (.value.under // "" | select(. != "") | "    " + (" " * 31) + linked($x.links; $width - 37))),
-      ($told[$x.name] // empty | (($now - .at) / 60 | floor) as $m
-        | "    " + (" " * 31) + "\u001b[2m↳ manager: " + (.text | gsub("\\s+"; " ") | cut([$width - 62, 20] | max))
-          + (if $m < 1 then ", just now" else ", \($m) min ago" end) + "\u001b[0m"))]
-  | {text: join("\n"), urls: $urls};
-def board($now; $width): board($now; $width; {});
+  # What a tab says: its mark, then its words beside the mark, then its pull requests, each on its own when it is narrow.
+  | def said($x; $first):
+      . as $t | {session: $x.session, window: .window} as $go | (if $go.session then $go else null end) as $to
+      | (.say + (if $first and $x.stage == "working" then ", \((($now - $x.since) / 60) | floor) min" else "" end)) as $say
+      # (Not by index: jq 1.6 counts bytes there, and a mark has more than one.)
+      | ($say | split(" ")) as $all | $all[0] as $mark
+      | ($all[1:] | join(" ") | words($x.links; $urls; "0"; $to)) as $w
+      | (wrap($room - 3; (if $wide then 2 else 4 end); $w; "0"; $to) | to_entries | map((if .key == 0 then [{s: $mark, style: "0", to: $to}, {s: blank(3 - ($mark | cols)), style: "0", to: null}] else [{s: "   ", style: "0", to: null}] end) + .value) | .[]),
+        ((.under // "") | if . == "" then empty elif $wide then . else split("  ")[] end
+          | words($x.links; $urls; "2"; null) as $w | wrap($room - 3; 2; $w; "2"; null) | map([{s: "   ", style: "0", to: null}] + .) | .[]);
+    def one:
+      . as $x | {s: ("⛵ " + ($x.name | cut($left - 4))), style: (if $x.session then "1;4" else "1" end), to: (if $x.session then {session: $x.session, window: $x.tabs[0].window} else null end)} as $name
+      | [.tabs | to_entries[] | .key as $k | .value | said($x; $k == 0)] as $tabs
+      | ($told[$x.name] // null | if . == null then [] else (($now - .at) / 60 | floor) as $m
+          | ("↳ manager: " + (.text | gsub("\\s+"; " ") | cut(120))) as $t
+          | (if $m < 1 then ", just now" elif $m < 120 then ", \($m) min ago" else ", \($m / 60 | floor) h ago" end) as $ago
+          | [[{s: ("   " + ($t | cut($room - 3 - ($ago | length))) + $ago), style: "2", to: null}]] end) as $said
+      | ($tabs + $said) as $lines
+      | if $wide then [$lines | to_entries[] | [{s: blank($edge + 2), style: "0", to: null}]
+            + (if .key == 0 then [$name, {s: blank($left - ($name.s | cols)), style: "0", to: null}] else [{s: blank($left), style: "0", to: null}] end) + .value]
+        else [[{s: blank($edge), style: "0", to: null}, $name]] + [$lines[] | [{s: blank($edge + 3), style: "0", to: null}] + .] end;
+    def table($air):
+      [stages[] as $s | [$all[] | select(.stage == $s)] | select(. != []) | ($s | head) as $h
+        | [[]] + [[{s: blank($edge), style: "0", to: null}, {s: $h[1], style: $h[0], to: null}, {s: "  \(length)", style: "2", to: null}]]
+          + (if $air then [[]] else [] end) + ([.[] | one + (if $air then [[]] else [] end)] | add)] | add // [];
+  # (The lines at the bottom are the board's own: three, and air.)
+  table(true) as $airy | (if ($airy | length) + 3 <= $rows then $airy else table(false) end)
+  | (if length + 3 > $rows then .[:([$rows - 4, 1] | max)] + [[{s: "\(blank($edge))… and more. Make the window taller to see it", style: "2", to: null}]] else . end)
+  | {text: ([.[] | [.[] | if .to.url then "\u001b]8;;\(.to.url)\u001b\\\u001b[\(.style)m\(.s)\u001b[0m\u001b]8;;\u001b\\" elif .style == "0" then .s else "\u001b[\(.style)m\(.s)\u001b[0m" end] | add // ""] | join("\n")),
+     urls: $urls,
+     hits: [to_entries[] | .key as $row | .value | reduce .[] as $p ({at: 1, out: []}; ($p.s | cols) as $n
+       | (if $p.to and $n > 0 then .out += [$p.to + {row: ($row + 1), from: .at, to: (.at + $n - 1)}] else . end) | .at += $n) | .out[]]};
+def board($now; $columns; $rows): board($now; $columns; $rows; {});

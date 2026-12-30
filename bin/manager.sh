@@ -128,15 +128,20 @@ manager_round_do() {
   : >"$MG/woke"
 }
 
-# Its tab: your instructions in a pane above, the agent below, in a session named Manager. When you have a session of
-# that name it is a tab more in it, and nothing of yours there is touched. The agent starts in the folder of its
-# instructions, with this rex-sandbox before any other and the settings folder of this one, so that "rex-sandbox tell" is the one that wrote its role.
+# Its tab: your instructions in a pane above, the agent below, beside the board in the session Sandboxes. One that is open
+# somewhere else is moved there, and what runs in it goes on. The agent starts in the folder of its instructions, with this
+# rex-sandbox before any other and the settings folder of this one, so that "rex-sandbox tell" is the one that wrote its role.
 manager_open() {
-  local sid="" block="" view="" got
+  local sid="" block="" view="" got home win
   [ ! -s "$MG/tab" ] || read -r sid block view <"$MG/tab"
+  home=$(jq -r '.heads.board // empty' "$ST/shown.json" 2>/dev/null)
+  if [ -n "$home" ] && [ -n "$sid" ] && [ "$home" != "$sid" ] && manager_alive "$sid" "$block"; then
+    win=$(api_s session.list_blocks "$sid" | jq -r --arg b "$block" '.blocks[]? | select(.block_id == $b) | .window_id // empty')
+    [ -z "$win" ] || ! api session.transfer_window "$(jq -cn --arg s "$sid" --arg w "$win" --arg t "$home" '{session_id: $s, window_id: $w, to_session_id: $t}')" >/dev/null || sid=$home
+  fi
   if [ -z "$sid" ] || ! manager_alive "$sid" "$block"; then
     view=""
-    sid=$(api session.list | jq -r '[.sessions[]? | select(.label == "Manager")][0].session_id // empty')
+    sid=$(api session.list | jq -r --arg h "$home" '[.sessions[]? | select(.session_id == $h)][0].session_id // empty')
     [ -n "$sid" ] || sid=$(api session.create '{"label": "Manager"}' | jq -r '.session_id // empty')
     [ -n "$sid" ] || die "Rex made no session for the manager"
     got=$(api session.new_window "$(jq -cn --arg s "$sid" --arg f "$SHELL_FLAVOR" --arg d "$MG" --arg p "$ROOT/bin" --arg h "$STATE" --arg a "${REX_SANDBOX_MANAGER_AGENT:-jcode}" \

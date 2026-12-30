@@ -153,19 +153,24 @@ $(jq -r --arg s "$sid" --slurpfile b "$ST/board.json" '[$b[0][] | select(.sessio
 EOF
   done
 
-  # The headings: sessions of ours with nothing in them. And the board: one with a tab on this computer.
+  # The headings: sessions of ours with nothing in them. And one named Sandboxes, with the board in a tab on this computer
+  # and, when you have one, the manager beside it (manager.sh).
   for stage in board $(jq -r '[.[] | select(.session) | .stage] | unique[]' "$ST/board.json"); do
     used="$used $stage"
     id=$(jq -r --arg k "$stage" '.heads[$k] // empty' <<<"$shown")
     if [ -z "$id" ] || ! jq -e --arg s "$id" 'any(.sessions[]; .session_id == $s)' <<<"$now" >/dev/null; then
-      id=$(api session.create "$(jq -cn --arg l "$([ "$stage" = board ] && echo Board || stage_head "$stage")" '{label: $l}')" | jq -r '.session_id // empty')
+      id=$(api session.create "$(jq -cn --arg l "$([ "$stage" = board ] && echo Sandboxes || stage_head "$stage")" '{label: $l}')" | jq -r '.session_id // empty')
       [ -n "$id" ] || continue
       shown=$(jq -c --arg k "$stage" --arg s "$id" '.heads[$k] = $s' <<<"$shown")
     fi
-    # Its tab was closed, or it is new.
-    [ "$stage" != board ] || [ "$(api_s session.list_blocks "$id" | jq '.blocks // [] | length')" != 0 ] ||
-      api session.new_window "$(jq -cn --arg s "$id" --arg f "$SHELL_FLAVOR" --arg c "$SELF" \
-        '{session_id: $s, focus: false, window_label: "All sandboxes", layout: {block: {flavor: $f, label: "Board", options: {shell: "none", command: [$c, "stages", "--board"]}}}}')" >/dev/null
+    # The board's tab was closed, or it is new. The manager's own is no board.
+    [ "$stage" != board ] || [ -n "$(stage_board_tab "$id")" ] || {
+      win=$(api_s session.view "$id" | jq -r '.windows[0].window_id // empty')
+      cur=$(api session.new_window "$(jq -cn --arg s "$id" --arg f "$SHELL_FLAVOR" --arg c "$SELF" \
+        '{session_id: $s, focus: false, window_label: "Board", layout: {block: {flavor: $f, label: "Board", options: {shell: "none", command: [$c, "stages", "--board"]}}}}')" | jq -r '.window_id // empty')
+      # It is the first tab.
+      [ -z "$win" ] || [ -z "$cur" ] || api session.move_window "$(jq -cn --arg s "$id" --arg w "$cur" --arg b "$win" '{session_id: $s, window_id: $w, before_window_id: $b}')" >/dev/null
+    }
   done
   for stage in $(jq -r '.heads | keys[]' <<<"$shown"); do
     case " $used " in *" $stage "*) continue ;; esac
@@ -205,6 +210,10 @@ EOF
 stage_tell() { # name tty state
   ssh -o BatchMode=yes -o ConnectTimeout=10 "$1.rex-sandbox" "timeout 2 printf '\\033]7501;state=$3\\033\\\\' >/dev/$2" </dev/null 2>/dev/null
 }
+# The board's terminal in a session: the block we labelled so.
+stage_board_tab() { # session
+  api_s session.list_blocks "$1" | jq -r '[.blocks[]? | select(.label == "Board") | .block_id][0] // empty'
+}
 # Closes a heading. Never one in which you opened a tab.
 stage_drop() { # session
   local n
@@ -223,7 +232,12 @@ stage_off() {
 $(jq -r '.tabs | to_entries[] | [.key, .value.was, (.value.set // "")] | join("\u001f")' <<<"$shown")
 EOF
   id=$(jq -r '.heads.board // empty' <<<"$shown")
-  [ -z "$id" ] || api_s session.destroy "$id" >/dev/null
+  # The board's tab alone: the manager can be in the same session, in the middle of something.
+  if [ -n "$id" ]; then
+    key=$(stage_board_tab "$id")
+    [ -z "$key" ] || api block.close "$(jq -cn --arg s "$id" --arg b "$key" '{session_id: $s, block_id: $b}')" >/dev/null
+    stage_drop "$id"
+  fi
   for id in $(jq -r '.heads | del(.board)[]' <<<"$shown"); do stage_drop "$id"; done
   # As they were, and what came since after them.
   for id in $(api session.list | jq -r --argjson o "$(jq -c .order <<<"$shown")" '[.sessions[].session_id] as $a | ($o | map(select(. as $s | $a | index($s)))) + ($a - $o) | .[]'); do
@@ -245,26 +259,68 @@ stage_fresh() { # now
   age=$(($1 - $(file_time "$ST/board.json")))
   [ "$age" -ge 0 ] || age=0
   if [ "$age" -ge "$STAGE_OLD" ]; then
-    echo "⚠️  Not updated for $((age / 60)) min, this may be out of date · press r to check now"
+    echo "⚠️  Not updated for $((age / 60)) min, this may be out of date"
     return
   fi
   left=$(($(file_time "$ST/began") + STAGE_EVERY - $1))
   if [ -e "$ST/lock" ]; then next="checking now"
-  elif [ "$left" -gt 0 ]; then next="next check in about ${left}s"
-  else next="next check is due"; fi
-  echo "Updated ${age}s ago · $next · press r to check now"
+  elif [ "$left" -gt 0 ]; then next="next in ${left}s"
+  else next="next is due"; fi
+  echo "Updated ${age}s ago · $next"
+}
+
+# Shows a sandbox's tab in the Rex app that the board is looked at in: the one that has its terminal now, the Mac's or
+# another's. Rex takes such a wish from a program only when Remote Control is on in that app, so a no is explained.
+stage_go() { # session window
+  local client args said
+  client=$(api_s session.list_blocks "$(jq -r '.heads.board // empty' "$ST/shown.json" 2>/dev/null)" |
+    jq -r --arg b "${REX_BLOCK:-}" '[.blocks[]? | select($b == "" or .block_id == $b) | .owner // empty][0] // empty')
+  # Nobody has it yet: the only app there is.
+  [ -n "$client" ] || client=$("$REX" --autostart=false client ls --json 2>/dev/null |
+    jq -r '[.clients[]? | select(.info.kind == "app") | .client_id] | if length == 1 then .[0] else empty end' 2>/dev/null)
+  args="session_id=$1"
+  [ -z "$2" ] || args="$args window_id=$2"
+  rm -f "$ST/said"
+  [ -n "$client" ] || { echo "No Rex app was found to open the tab in" >"$ST/said"; return; }
+  # shellcheck disable=SC2086 # the arguments, a word each
+  said=$("$REX" --autostart=false --timeout 4s -C "$client" "do" session.select $args 2>&1) && return
+  # An app that is slow to answer has often done it all the same, so only a no is a no.
+  case "$said" in
+    *"not accepting actions"*) echo "Turn on Remote Control to open tabs (Rex Settings, General, Client Info)" >"$ST/said" ;;
+    *"did not answer"*) ;;
+    *) echo "Rex did not open the tab: $(printf '%s' "$said" | head -1 | cut -c1-80)" >"$ST/said" ;;
+  esac
+}
+stage_open() { # url
+  case "$1" in https://github.com/*) "$REX" open "$1" >/dev/null 2>&1 || open "$1" >/dev/null 2>&1 ;; esac
+}
+# What the terminal says after an escape: "<0, or 8 with cmd> <column> <row>" when it is a click, else nothing.
+stage_mouse() {
+  local c rest=""
+  IFS= read -rsn1 -t 1 c && [ "$c" = "[" ] || return 0
+  while IFS= read -rsn1 -t 1 c; do
+    rest=$rest$c
+    case "$c" in [A-Za-z~]) break ;; esac
+    [ "${#rest}" -lt 24 ] || break
+  done
+  # The first button, let go: \033[<0;column;rowm, or 8 with a key held, as cmd.
+  [[ $rest =~ ^\<([08])\;([0-9]+)\;([0-9]+)m$ ]] && echo "${BASH_REMATCH[1]} ${BASH_REMATCH[2]} ${BASH_REMATCH[3]}"
 }
 
 # The table, drawn again when it changes. Its last line alone is drawn every second, so that nothing flickers.
 stage_board() {
-  local now size rows cols drawn="" is got text="" shown="" lines=0 fresh key urls="" url t0 quick=0 told='{}'
-  trap 'printf "\033[?25h"' EXIT
+  local now size rows cols drawn="" is got='{}' text="" shown="" lines=0 fresh key urls="" t0 quick=0 edge said to held told='{}'
+  # The terminal says where it is clicked (1000), in numbers of any size (1006).
+  trap 'printf "\033[?1000l\033[?1006l\033[?25h"' EXIT
+  rm -f "$ST/said"
   while :; do
     now=$(date +%s)
     # (Not tput: asked from here it answers 80, whatever the size.)
     size=$(stty size 2>/dev/null)
     rows=${size% *} cols=${size#* }
     [ "${cols:-0}" -gt 0 ] 2>/dev/null || { rows=40 cols=100; }
+    edge="  "
+    [ "$cols" -ge 90 ] || edge=" "
     # By the minute too, for "at work, 12 min".
     is="$(file_time "$ST/board.json") $size $((now / 60)) $(file_time "$STATE/manager/log.jsonl")"
     if [ "$is" != "$drawn" ]; then
@@ -272,23 +328,30 @@ stage_board() {
       told=$(tail -n 200 "$STATE/manager/log.jsonl" 2>/dev/null | jq -cs 'map({key: .name, value: {at, text}}) | from_entries' 2>/dev/null)
       [ -n "$told" ] || told='{}'
     fi
-    if [ "$is" != "$drawn" ] && got=$(jq -c --argjson now "$now" --argjson width "$cols" --argjson told "$told" "$(rules) board(\$now; \$width; \$told)" "$ST/board.json" 2>/dev/null) && [ -n "$got" ]; then
+    if [ "$is" != "$drawn" ] && got=$(jq -c --argjson now "$now" --argjson c "$cols" --argjson r "$((rows - 3))" --argjson told "$told" "$(rules) board(\$now; \$c; \$r; \$told)" "$ST/board.json" 2>/dev/null) && [ -n "$got" ]; then
       drawn=$is
       text=$(jq -r .text <<<"$got")
       urls=$(jq -r '.urls[]' <<<"$got")
-      [ -z "$urls" ] || text=$text$'\n\n  \033[2mPress a number to open that pull request in your browser\033[0m'
       if [ "$text $size" != "$shown" ]; then
-        printf '\033]0;Board\007\033[?25l\033[H\033[2J\033[3J%s' "$text"
+        printf '\033]0;Board\007\033[?1000h\033[?1006h\033[?25l\033[H\033[2J\033[3J%s' "$text"
         shown="$text $size"
         lines=$(printf '%s\n' "$text" | wc -l)
-        lines=$((lines + 2))
-        [ "$lines" -le "$rows" ] || lines=$rows
+        # Under two lines of air: how old it is (below, every second), and what the keys do.
+        lines=$((lines + 3))
+        [ "$lines" -le "$((rows - 3))" ] || lines=$((rows - 3))
+        printf '\033[?7l\033[%d;1H%s\033[2mpress: r   to check now\033[0m\033[%d;1H%s\033[2mcmd + click a name or a PR to open it\033[0m\033[?7h' \
+          "$((lines + 1))" "$edge" "$((lines + 3))" "$edge"
       fi
     fi
     fresh=$(stage_fresh "$now")
+    # What a click had to say, for ten seconds.
+    said=$(cat "$ST/said" 2>/dev/null)
+    if [ -n "$said" ]; then
+      if [ $((now - $(file_time "$ST/said"))) -lt 10 ]; then fresh="⚠️  $said"; else rm -f "$ST/said"; fi
+    fi
     case "$fresh" in ⚠*) key=33 ;; *) key=2 ;; esac
     # (No automatic wrap while it is written: a narrow window cuts it.)
-    printf '\033[?7l\033[%d;1H\033[2K  \033[%sm%s\033[0m\033[?7h' "$lines" "$key" "$fresh"
+    printf '\033[?7l\033[%d;1H\033[2K%s\033[%sm%s\033[0m\033[?7h' "$lines" "$edge" "$key" "$fresh"
     key=""
     # No key in a second, or no terminal any more? A Mac's bash 3.2 answers 1 to both, but the second one at once.
     t0=$SECONDS
@@ -297,9 +360,18 @@ stage_board() {
     else quick=$((quick + 1)); [ "$quick" -lt 5 ] || return 0; fi
     case "$key" in
       r | R) ("$SELF" stages --round </dev/null >/dev/null 2>&1 &) ;;
-      [1-9])
-        url=$(printf '%s\n' "$urls" | sed -n "${key}p")
-        case "$url" in https://github.com/*) "$REX" open "$url" >/dev/null 2>&1 || open "$url" >/dev/null 2>&1 ;; esac
+      [1-9]) stage_open "$(printf '%s\n' "$urls" | sed -n "${key}p")" ;;
+      $'\033')
+        read -r held cols rows <<<"$(stage_mouse)"
+        [ -n "$rows" ] || continue
+        to=$(jq -r --argjson x "$cols" --argjson y "$rows" '[.hits[]? | select(.row == $y and .from <= $x and .to >= $x)][0] // empty
+          | if .url then .url else "\(.session) \(.window // "")" end' <<<"$got")
+        case "$to" in
+          "") ;;
+          # (With cmd held the app opens a link itself. Twice would be two tabs.)
+          https://*) [ "$held" = 8 ] || stage_open "$to" ;;
+          *) (stage_go "${to%% *}" "${to#* }" </dev/null >/dev/null 2>&1 &) ;;
+        esac
         ;;
     esac
   done

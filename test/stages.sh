@@ -115,9 +115,15 @@ is "#51 is not #5" '[P(5; "/h")] as $p | "see #51" | under($p)' '#5 ready'
 is "that line says who pushed" '[P(5; "/h"), (P(6; "/h") | .ci = "running" | .by = "guy")] as $p | "Go on?" | under($p)' '#5 ready  #6 CI running (guy pushed)'
 plain='gsub("\u001b\\[[0-9;]*m"; "") | gsub("\u001b\\]8;;[^\u001b]*\u001b\\\\"; "")'
 is "the board: a key before each pull request, and what the keys open" \
-  "[$under | box | .since = 0] | board(0; 120) | (.text | $plain | split(\"\\n\") | map(sub(\"^ +\"; \"\")) | join(\"|\")) + \" => \" + (.urls | join(\",\"))" \
-  '|🟠 NEEDS YOU|⛵ x                        ❓ Go on?|[1] #5 ready  [2] #6 CI running => u5,u6'
-is "the board: for how long it is at work" '[B([T("a"; "/h")]; [A("a"; ""; true; null)]; []) | box | .since = 0] | board(130; 120) | .text | contains("at work, 2 min") | tostring' 'true'
+  "[$under | box | .since = 0] | board(0; 120; 40) | (.text | $plain | split(\"\\n\") | map(sub(\"^ +\"; \"\")) | join(\"|\")) + \" => \" + (.urls | join(\",\"))" \
+  '|🟠 NEEDS YOU  1||⛵ x                     ❓ Go on?|[1] #5 ready  [2] #6 CI running| => u5,u6'
+is "the board: for how long it is at work" '[B([T("a"; "/h")]; [A("a"; ""; true; null)]; []) | box | .since = 0] | board(130; 120; 40) | .text | contains("at work, 2 min") | tostring' 'true'
+is "the board on a phone: whole words, and each pull request on a line of its own" \
+  "[$under | box | .since = 0 | .tabs[0].say = \"❓ Do you want me to check what changed in it and go on?\"] | board(0; 40; 40) | (.text | $plain | split(\"\\n\") | join(\"|\"))" \
+  '| 🟠 NEEDS YOU  1|| ⛵ x|    ❓ Do you want me to check what|       changed in it and go on?|       [1] #5 ready|       [2] #6 CI running|'
+is "a low window: no air, then what fits" "[range(9) as \$i | $under | box | .since = 0] | [board(0; 120; 40, 24, 10) | .text | split(\"\\n\") | length] | tostring" '[30,20,7]'
+is "a click on the name and on a pull request" \
+  "[$under | box | .since = 0 | .session = \"s\"] | board(0; 120; 40).hits | [(.[] | select(.row == 4 and .from == 5) | \"\\(.session) \\(.window)\"), (.[] | select(.row == 5) | .url)] | unique | join(\" \")" 's w1 u5 u6'
 is "the board: what the manager told its agent last, and when" \
-  "[$under | box | .since = 0] | board(200; 120; {x: {at: 20, text: \"CI is red on #5.\\nFix it.\"}}) | .text | $plain | split(\"\\n\") | last | sub(\"^ +\"; \"\")" \
+  "[$under | box | .since = 0] | board(200; 120; 40; {x: {at: 20, text: \"CI is red on #5.\\nFix it.\"}}) | .text | $plain | split(\"\\n\") | map(select(contains(\"manager\")))[0] | sub(\"^ +\"; \"\")" \
   '↳ manager: CI is red on #5. Fix it., 3 min ago'
