@@ -269,7 +269,7 @@ stage_go() { # session window
 stage_open() { # url
   case "$1" in https://github.com/*) "$REX" open "$1" >/dev/null 2>&1 || open "$1" >/dev/null 2>&1 ;; esac
 }
-# What the terminal says after an escape: "click <column> <row>" when it is a click, else nothing.
+# What the terminal says after an escape: "<0, or 8 with cmd> <column> <row>" when it is a click, else nothing.
 stage_mouse() {
   local c rest=""
   IFS= read -rsn1 -t 1 c && [ "$c" = "[" ] || return 0
@@ -278,13 +278,13 @@ stage_mouse() {
     case "$c" in [A-Za-z~]) break ;; esac
     [ "${#rest}" -lt 24 ] || break
   done
-  # The first button, let go: \033[<0;column;rowm
-  [[ $rest =~ ^\<0\;([0-9]+)\;([0-9]+)m$ ]] && echo "click ${BASH_REMATCH[1]} ${BASH_REMATCH[2]}"
+  # The first button, let go: \033[<0;column;rowm, or 8 with a key held, as cmd.
+  [[ $rest =~ ^\<([08])\;([0-9]+)\;([0-9]+)m$ ]] && echo "${BASH_REMATCH[1]} ${BASH_REMATCH[2]} ${BASH_REMATCH[3]}"
 }
 
 # The table, drawn again when it changes. Its last line alone is drawn every second, so that nothing flickers.
 stage_board() {
-  local now size rows cols drawn="" is got='{}' text="" shown="" lines=0 fresh key urls="" t0 quick=0 edge said to
+  local now size rows cols drawn="" is got='{}' text="" shown="" lines=0 fresh key urls="" t0 quick=0 edge said to held
   # The terminal says where it is clicked (1000), in numbers of any size (1006).
   trap 'printf "\033[?1000l\033[?1006l\033[?25h"' EXIT
   rm -f "$ST/said"
@@ -298,7 +298,7 @@ stage_board() {
     [ "$cols" -ge 90 ] || edge=" "
     # By the minute too, for "at work, 12 min".
     is="$(file_time "$ST/board.json") $size $((now / 60))"
-    if [ "$is" != "$drawn" ] && got=$(jq -c --argjson now "$now" --argjson c "$cols" --argjson r "$((rows - 2))" "$(rules) board(\$now; \$c; \$r)" "$ST/board.json" 2>/dev/null) && [ -n "$got" ]; then
+    if [ "$is" != "$drawn" ] && got=$(jq -c --argjson now "$now" --argjson c "$cols" --argjson r "$((rows - 3))" "$(rules) board(\$now; \$c; \$r)" "$ST/board.json" 2>/dev/null) && [ -n "$got" ]; then
       drawn=$is
       text=$(jq -r .text <<<"$got")
       urls=$(jq -r '.urls[]' <<<"$got")
@@ -306,11 +306,11 @@ stage_board() {
         printf '\033]0;Board\007\033[?1000h\033[?1006h\033[?25l\033[H\033[2J\033[3J%s' "$text"
         shown="$text $size"
         lines=$(printf '%s\n' "$text" | wc -l)
-        # Under two lines of air: how old it is (below, every second), and two lines that say what the keys do.
+        # Under two lines of air: how old it is (below, every second), and what the keys do.
         lines=$((lines + 3))
-        [ "$lines" -le "$((rows - 2))" ] || lines=$((rows - 2))
-        printf '\033[?7l\033[%d;1H%s\033[2mr      check now\033[0m\033[%d;1H%s\033[2mclick  a name or a pull request to open it\033[0m\033[?7h' \
-          "$((lines + 1))" "$edge" "$((lines + 2))" "$edge"
+        [ "$lines" -le "$((rows - 3))" ] || lines=$((rows - 3))
+        printf '\033[?7l\033[%d;1H%s\033[2mpress: r   to check now\033[0m\033[%d;1H%s\033[2mcmd + click a name or a PR to open it\033[0m\033[?7h' \
+          "$((lines + 1))" "$edge" "$((lines + 3))" "$edge"
       fi
     fi
     fresh=$(stage_fresh "$now")
@@ -332,13 +332,14 @@ stage_board() {
       r | R) ("$SELF" stages --round </dev/null >/dev/null 2>&1 &) ;;
       [1-9]) stage_open "$(printf '%s\n' "$urls" | sed -n "${key}p")" ;;
       $'\033')
-        read -r _ cols rows <<<"$(stage_mouse)"
+        read -r held cols rows <<<"$(stage_mouse)"
         [ -n "$rows" ] || continue
         to=$(jq -r --argjson x "$cols" --argjson y "$rows" '[.hits[]? | select(.row == $y and .from <= $x and .to >= $x)][0] // empty
           | if .url then .url else "\(.session) \(.window // "")" end' <<<"$got")
         case "$to" in
           "") ;;
-          https://*) stage_open "$to" ;;
+          # (With cmd held the app opens a link itself. Twice would be two tabs.)
+          https://*) [ "$held" = 8 ] || stage_open "$to" ;;
           *) (stage_go "${to%% *}" "${to#* }" </dev/null >/dev/null 2>&1 &) ;;
         esac
         ;;

@@ -65,16 +65,16 @@ def board(cols, rows):
     for word in ("NEEDS YOU", "#5"):
         if not any(word in l for l in lines):
             bad.append("%s: no %s in %r" % (name, word, lines))
-    for word in ("Updated", "check now", "a name or a pull request"):
+    for word in ("Updated", "to check now", "cmd + click a name or a PR"):
         if word not in out.decode(errors="replace"):
             bad.append("%s: the lines at the bottom do not say: %s" % (name, word))
     bad.extend("%s: %d wide: %r" % (name, wide(l), l) for l in lines if wide(l) > cols)
 
-    def click(word):
+    def click(word, button=0):
         for y, l in enumerate(lines, 1):
             if word in l:
                 x = wide(l[: l.index(word)]) + 1
-                os.write(fd, b"\033[<0;%d;%dM\033[<0;%d;%dm" % (x, y, x, y))
+                os.write(fd, b"\033[<%d;%d;%dM\033[<%d;%d;%dm" % (button, x, y, button, x, y))
                 watch(2.5)
                 return
         bad.append("%s: nothing to click: %s" % (name, word))
@@ -82,6 +82,14 @@ def board(cols, rows):
     click("web")
     if "go session.select session_id=sb window_id=wb" not in calls():
         bad.append("%s: a click on a name: %r" % (name, calls()))
+    if os.path.exists(CALLS):
+        os.remove(CALLS)
+    click("web", 8)
+    if "go session.select session_id=sb window_id=wb" not in calls():
+        bad.append("%s: cmd and a click on a name: %r" % (name, calls()))
+    click("#5", 8)
+    if "open https" in calls():
+        bad.append(name + ": with cmd held the app opens a link itself, and this did too")
     click("#5")
     if "open https://github.com/o/r/pull/5" not in calls():
         bad.append("%s: a click on a pull request: %r" % (name, calls()))
