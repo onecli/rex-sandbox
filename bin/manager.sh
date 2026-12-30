@@ -6,6 +6,7 @@
 #   manager on [--dry]   open its tab (your instructions above, the agent below) and tell it of the board from now on.
 #                        With --dry nothing is opened or sent: what it would be told is written to manager/outbox
 #   manager off          tell it nothing more. Its instructions and its conversation are kept
+#                        (While it is on, a tab of it that you closed is opened again, with a new agent in it.)
 #   manager              whether it is on, and what it told the agents last
 #   manager --round      (run after each round of the stages) tell it what is news
 #   manager --show       (run in its tab) your instructions. e edits them
@@ -78,8 +79,19 @@ cmd_look() {
 # What is news goes to the manager, in one message. Nothing new, nothing sent. Not more often than once a minute, and
 # not while it answers: what was not told stays news. Your instructions, when you changed them, go at once.
 manager_round() {
-  local seen news sum="" changed=false role="" msg now sid block _ state
+  local seen news sum="" changed=false role="" msg now sid="" block="" view="" state
   [ -e "$MG/on" ] && [ -s "$ST/board.json" ] || return 0
+  # Its tab was closed: it is opened again, as the board's is. The agent in it is a new one, so it is told what it is and
+  # all that needs someone, but by the next round: one that only just started would lose what is typed to it.
+  if [ ! -e "$MG/dry" ]; then
+    read -r sid block view <"$MG/tab" 2>/dev/null
+    if [ -z "$sid" ] || ! manager_alive "$sid" "$block"; then
+      rm -f "$MG/sum" "$MG/seen.json"
+      manager_open
+      return 0
+    fi
+    manager_alive "$sid" "${view:-none}" || manager_open
+  fi
   seen=$(cat "$MG/seen.json" 2>/dev/null)
   [ -n "$seen" ] || seen='{}'
   news=$(jq -c --argjson seen "$seen" "$(manager_rules) news(\$seen)" "$ST/board.json") || return 1
@@ -97,9 +109,6 @@ manager_round() {
   if [ -e "$MG/dry" ]; then
     printf -- '---- %s\n%s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$msg" >>"$MG/outbox"
   else
-    read -r sid block _ <"$MG/tab" 2>/dev/null || return 0
-    # Its tab was closed: nothing is told, and all of it is news when it is back.
-    manager_alive "$sid" "$block" || return 0
     state=$(api block.method "$(jq -cn --arg s "$sid" --arg b "$block" '{session_id: $s, block_id: $b, method: "program_status"}')" | jq -r '[.records[]? | select((.id // "") == "")][0].state // empty')
     [ "$state" != working ] || return 0
     "$REX" --autostart=false send --submit -s "$sid" -b "$block" -- "$msg" >/dev/null 2>&1 || return 1

@@ -155,12 +155,20 @@ jq 'del(.sessions[] | select(.session_id == "sm"))' "$T/rex.json" >"$T/x" && mv 
 board '[box("api"; "sa"; [tab("window:aaaa"; "needs"; "⚠️ #5 CI is red")])]'
 old "$M/woke"
 as 'manager_round'
-is "its tab was closed: nothing is sent" "$(calls)" ""
-jq '.sessions += [{session_id: "mine", "label": "Manager", blocks: [{block_id: "chat", window_id: "wc"}]}]' "$T/rex.json" >"$T/x" && mv "$T/x" "$T/rex.json"
+is "its tab was closed: it is opened again, and nothing is typed to an agent that only just started" "$(calls)" \
+  "create Manager,tab Manager: manager $here/bin jcode in manager,split above agent: /self manager --show,"
+as 'manager_round'
+out=$(calls)
+has "the new agent is told what it is" "$out" "send sm agent: You are the manager"
+has "and all that needs someone" "$out" "[Board] api: ⚠️ #5 CI is red"
+jq 'del(.sessions[].blocks[] | select(.block_id == "view"))' "$T/rex.json" >"$T/x" && mv "$T/x" "$T/rex.json"
+as 'manager_round'
+is "only your instructions were closed: they are back, and the agent is the same" "$(calls)" "split above agent: /self manager --show,"
+as 'cmd_manager off'
+jq 'del(.sessions[] | select(.session_id == "sm")) | .sessions += [{session_id: "mine", "label": "Manager", blocks: [{block_id: "chat", window_id: "wc"}]}]' "$T/rex.json" >"$T/x" && mv "$T/x" "$T/rex.json"
 as 'cmd_manager on'
 is "a Manager session of your own gets a tab more, and what is in it is left alone" "$(calls)" "tab Manager: manager $here/bin jcode in manager,split above agent: /self manager --show,"
-as 'manager_round'
-has "and what was not told is news still" "$(calls)" "[Board] api: ⚠️ #5 CI is red"
+calls >/dev/null
 
 # ---- tell and look
 board '[box("api"; "sa"; [tab("window:aaaa"; "needs"; "⚠️ #5 CI is red")]),
