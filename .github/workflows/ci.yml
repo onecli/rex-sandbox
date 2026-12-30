@@ -16,8 +16,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
-      BASH_FILES: bin/rex-sandbox examples/custom.sh providers/boat.sh providers/boat/inside.sh providers/boat/visits.sh sandbox/activity.sh sandbox/project.sh sandbox/remember.sh sandbox/rex-sandbox-watch sandbox/setup.sh
-      SH_FILES: install.sh test/check.sh test/doctor.sh test/failed.sh test/install.sh test/pack.sh test/paste.sh test/relay.sh test/icon.sh test/project.sh test/provider.sh test/asleep.sh test/awake.sh
+      BASH_FILES: bin/rex-sandbox bin/stages.sh examples/custom.sh providers/boat.sh providers/boat/inside.sh providers/boat/visits.sh sandbox/activity.sh sandbox/agents.sh sandbox/project.sh sandbox/remember.sh sandbox/rex-sandbox-watch sandbox/setup.sh
+      SH_FILES: install.sh test/check.sh test/doctor.sh test/failed.sh test/install.sh test/pack.sh test/paste.sh test/relay.sh test/icon.sh test/project.sh test/provider.sh test/asleep.sh test/awake.sh test/stages.sh test/sidebar.sh
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -96,6 +96,12 @@ jobs:
 
       - name: What keeps a sandbox awake, with a pretend network
         run: sh test/awake.sh
+
+      - name: Where the work of each sandbox stands, the rules
+        run: sh test/stages.sh
+
+      - name: The stages in the sidebar, with a pretend Rex, GitHub and sandbox
+        run: sh test/sidebar.sh
 
       - name: A picture pasted into a sandbox, with a pretend clipboard and sandbox
         run: sh test/paste.sh
