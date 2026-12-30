@@ -105,6 +105,13 @@ valid_name() { printf '%s' "$1" | grep -Eq '^[a-z0-9][a-z0-9-]{0,30}$'; }
 session_file() { echo "$STATE/sessions/$1.json"; }
 field() { jq -r --arg k "$2" '.[$k] // empty' "$(session_file "$1")" 2>/dev/null; }
 have_session() { [ -f "$(session_file "$1")" ] || die "no sandbox session named $1. See: rex-sandbox list"; }
+# A lock that one of several at once gets, given back by removing the file. Bash makes the file itself, and only when
+# there is none. "mkdir" will not do: the one of Ubuntu 26.04 (uutils 0.8) says yes to two that ask at the same
+# moment. One of over two minutes ago was left by a run that was killed, and is taken over.
+take_lock() { # file
+  [ -z "$(find "$1" -maxdepth 0 -mmin +2 2>/dev/null)" ] || rm -rf "$1"
+  (set -C; : >"$1") 2>/dev/null
+}
 use_rex() { [ "$REX" != none ] && command -v "$REX" >/dev/null 2>&1; }
 
 # ------------------------------------------------------------------------------------------------ Rex tabs
@@ -780,7 +787,7 @@ undo_work() {
 
 undo_new() {
   [ -n "$N_NAME" ] || return 0
-  rmdir "$STATE/sessions/$N_NAME.lock" 2>/dev/null
+  rm -f "$STATE/sessions/$N_NAME.lock"
   if [ -z "$N_OK" ]; then
     say "removing what was made"
     undo_work &
@@ -834,10 +841,9 @@ cmd_new() {
     return
   fi
   ensure_key
-  # One "new" per name at a time. A lock left by a run that was killed is taken over after two minutes.
+  # One "new" per name at a time.
   lock=$STATE/sessions/$name.lock
-  [ -n "$(find "$lock" -maxdepth 0 -mmin +2 2>/dev/null)" ] && rmdir "$lock" 2>/dev/null
-  mkdir "$lock" 2>/dev/null || die "a sandbox session named $name is being made right now"
+  take_lock "$lock" || die "a sandbox session named $name is being made right now"
 
   N_NAME=$name
   N_T0=$(now_ms)
@@ -1466,18 +1472,16 @@ cmd_back() {
   # The note in DONE runs this, and its tab is closed here when the session turns out to be open: not a reason to
   # stop halfway (HUP).
   # One at a time, or two that are asked at once each make a session. This shell alone gives the lock back, with no
-  # trap: what runs under it is in a shell of its own, which may stop anywhere. A lock of over two minutes ago was
-  # left by one that was killed.
+  # trap: what runs under it is in a shell of its own, which may stop anywhere.
   trap '' HUP
-  [ -z "$(find "$f.open" -maxdepth 0 -mmin +2 2>/dev/null)" ] || rmdir "$f.open" 2>/dev/null
-  until mkdir "$f.open" 2>/dev/null; do
+  until take_lock "$f.open"; do
     tries=$((tries + 1))
     [ "$tries" -lt 100 ] || die "another open of $name is still running"
     sleep 0.1
   done
   (back_open "$name" "$f")
   rc=$?
-  rmdir "$f.open" 2>/dev/null
+  rm -f "$f.open"
   return "$rc"
 }
 back_open() { # name file
@@ -1499,7 +1503,7 @@ back_open() { # name file
       if [ -n "$hid" ] && printf '%s' "$b" | jq -e --arg h "$hid" 'any(.blocks[]?; .host == $h)' >/dev/null; then
         # Open already. With no wake of ours at work on it, it came back by another way, and that is all there is.
         sid=$s
-        [ -d "$f.lock" ] || { rm -f "$f"; done_drop "$name"; }
+        [ -e "$f.lock" ] || { rm -f "$f"; done_drop "$name"; }
         break
       fi
       # Coming back already: the tab that wakes it is there.
@@ -1541,11 +1545,10 @@ back_open() { # name file
 # minutes ago was left by one that was stopped halfway.
 rex_back() { # name hostid [here]
   local f=$STATE/sessions/$1.away rc
-  [ -z "$(find "$f.lock" -maxdepth 0 -mmin +2 2>/dev/null)" ] || rmdir "$f.lock" 2>/dev/null
-  mkdir "$f.lock" 2>/dev/null || return 2
+  take_lock "$f.lock" || return 2
   rex_back_tabs "$@"
   rc=$?
-  rmdir "$f.lock" 2>/dev/null
+  rm -f "$f.lock"
   return "$rc"
 }
 # The session that has some of the tabs already (.restored of them), after a try in which Rex refused one. Nothing

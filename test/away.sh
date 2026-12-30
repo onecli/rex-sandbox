@@ -486,7 +486,7 @@ echo "ok (opened twice at once, it is one session)"
 fresh
 as 'cmd_away api-fix' || fail "away" "$(cat "$T/err")"
 rm -f "$T/calls"
-mkdir "$T/state/sessions/api-fix.away.lock"
+: >"$T/state/sessions/api-fix.away.lock"
 as 'rex_back api-fix h1; echo "answered $?"' && grep -qx 'answered 2' "$T/out" && [ -z "$(calls)" ] || fail "two at once" "$(cat "$T/out") $(calls)"
 touch -t 202001010000 "$T/state/sessions/api-fix.away.lock"
 as 'rex_back api-fix h1' && [ ! -e "$T/state/sessions/api-fix.away" ] || fail "a lock that was left" "$(cat "$T/err")"
