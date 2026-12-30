@@ -127,6 +127,20 @@ as 'manager_round'
 has "CI that turned red under it is" "$(cat "$M/outbox")" "[Board] api: ❓ Go on? · #5 CI is red"
 
 rm -f "$M/outbox"
+board '[box("api"; "sa"; [tab("window:aaaa"; "working"; "⏳ at work")])]'
+as 'manager_round'
+board '[box("api"; "sa"; [tab("window:aaaa"; "waiting"; "🕐 #5 draft (asleep)")])]'
+old "$M/woke"
+as 'manager_round'
+is "one that was at work when it went to sleep did not stop" "$(cat "$M/outbox" 2>/dev/null)" ""
+: >"$M/lock"
+board '[box("api"; "sa"; [tab("window:aaaa"; "needs"; "⚠️ #5 CI is red")])]'
+as 'manager_round'
+is "a round while another is at it leaves it to that one" "$(cat "$M/outbox" 2>/dev/null)" ""
+rm -f "$M/lock"
+as 'manager_round'
+
+rm -f "$M/outbox"
 echo "Only tell me when CI is red." >"$M/instructions.md"
 as 'manager_round'
 out=$(cat "$M/outbox")
@@ -136,7 +150,7 @@ has "with no news of the board" "$out" "[Board] nothing new on the board"
 # ---- its tab
 as 'cmd_manager off; cmd_manager on' || fail "on" "$(cat "$T/err")" "it is on"
 is "a session of its own, the agent in the folder of its instructions, and those above it" "$(calls)" \
-  "create Manager,tab Manager: manager $here/bin jcode in manager,split above agent: /self manager --show,"
+  "create Manager,tab Manager: manager $here/bin $T/state jcode in manager,split above agent: /self manager --show,"
 is "its role is beside its instructions, for an agent that reads such files, and names the rex-sandbox that is its own" \
   "$(head -1 "$M/AGENTS.md" | cut -c1-19) / $(tail -1 "$M/CLAUDE.md")" "You are the manager / The rex-sandbox to use is this one, by its full path: /self"
 as 'cmd_manager on'
@@ -156,7 +170,7 @@ board '[box("api"; "sa"; [tab("window:aaaa"; "needs"; "⚠️ #5 CI is red")])]'
 old "$M/woke"
 as 'manager_round'
 is "its tab was closed: it is opened again, and nothing is typed to an agent that only just started" "$(calls)" \
-  "create Manager,tab Manager: manager $here/bin jcode in manager,split above agent: /self manager --show,"
+  "create Manager,tab Manager: manager $here/bin $T/state jcode in manager,split above agent: /self manager --show,"
 as 'manager_round'
 out=$(calls)
 has "the new agent is told what it is" "$out" "send sm agent: You are the manager"
@@ -167,7 +181,7 @@ is "only your instructions were closed: they are back, and the agent is the same
 as 'cmd_manager off'
 jq 'del(.sessions[] | select(.session_id == "sm")) | .sessions += [{session_id: "mine", "label": "Manager", blocks: [{block_id: "chat", window_id: "wc"}]}]' "$T/rex.json" >"$T/x" && mv "$T/x" "$T/rex.json"
 as 'cmd_manager on'
-is "a Manager session of your own gets a tab more, and what is in it is left alone" "$(calls)" "tab Manager: manager $here/bin jcode in manager,split above agent: /self manager --show,"
+is "a Manager session of your own gets a tab more, and what is in it is left alone" "$(calls)" "tab Manager: manager $here/bin $T/state jcode in manager,split above agent: /self manager --show,"
 calls >/dev/null
 
 # ---- tell and look
@@ -187,6 +201,11 @@ as 'cmd_tell --queue web 1111 "one more thing"' || fail "tell --queue" "$(cat "$
 is "but for what cannot wait" "$(calls)" "send sb b1: one more thing,"
 as 'cmd_tell old "the first"'
 has "one that sleeps is not woken" "$(cat "$T/err")" "old is asleep"
+jq '(.sessions[] | select(.session_id == "sa") | .blocks) = [{block_id: "side", window_id: "window:aaaa", host: "h1"}, {block_id: "ba", window_id: "window:aaaa", host: "h1"}]' "$T/rex.json" >"$T/x" && mv "$T/x" "$T/rex.json"
+jq '.[0].tabs[0].block = "ba"' "$T/state/stages/board.json" >"$T/x" && mv "$T/x" "$T/state/stages/board.json"
+as 'cmd_look api'
+is "a tab with another pane of the sandbox beside the agent: the agent's own terminal" "$(cat "$T/out")" "the screen of ba"
+jq '(.sessions[] | select(.session_id == "sa") | .blocks) |= map(select(.block_id == "ba"))' "$T/rex.json" >"$T/x" && mv "$T/x" "$T/rex.json"
 as 'cmd_tell nobody "hello"'
 has "one that is not there" "$(cat "$T/err")" "no sandbox named nobody"
 for t in "All green, merge it." "Run gh pr merge 5 --squash" "then force-push the branch" "Please merge #5 now" "cut a release"; do

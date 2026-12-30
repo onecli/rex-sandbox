@@ -37,7 +37,9 @@ manager_tab() { # name tab
   [ -z "$no" ] || die "$no"
   M_SID=$(jq -r .session <<<"$got") M_WIN=$(jq -r .window <<<"$got") M_STAGE=$(jq -r .stage <<<"$got")
   M_SAY=$(jq -r "$(manager_rules) .say | clean" <<<"$got") M_ASLEEP=$(jq -r .asleep <<<"$got")
-  M_BLOCK=$(api_s session.list_blocks "$M_SID" | jq -r --arg w "$M_WIN" '[.blocks[]? | select(.window_id == $w and .host)][0].block_id // empty')
+  # The agent's own terminal, as the board matched it. A tab can hold another pane of the sandbox beside it.
+  M_BLOCK=$(api_s session.list_blocks "$M_SID" | jq -r --arg w "$M_WIN" --arg b "$(jq -r '.block // empty' <<<"$got")" \
+    '[.blocks[]? | select(.window_id == $w and .host)] | ([.[] | select(.block_id == $b)] + .)[0].block_id // empty')
   # (Asleep, its terminal is out of the tab, and the caller says so.)
   [ -n "$M_BLOCK" ] || [ "$M_ASLEEP" = true ] || die "$1 has no terminal in that tab now"
 }
@@ -78,7 +80,15 @@ cmd_look() {
 
 # What is news goes to the manager, in one message. Nothing new, nothing sent. Not more often than once a minute, and
 # not while it answers: what was not told stays news. Your instructions, when you changed them, go at once.
+# One at a time: the round of the stages, and the one that an edit of your instructions starts.
 manager_round() {
+  mkdir -p "$MG"
+  [ -z "$(find "$MG/lock" -maxdepth 0 -mmin +2 2>/dev/null)" ] || rm -f "$MG/lock"
+  (set -C; : >"$MG/lock") 2>/dev/null || return 0
+  (manager_round_do)
+  rm -f "$MG/lock"
+}
+manager_round_do() {
   local seen news sum="" changed=false role="" msg now sid="" block="" view="" state
   [ -e "$MG/on" ] && [ -s "$ST/board.json" ] || return 0
   # Its tab was closed: it is opened again, as the board's is. The agent in it is a new one, so it is told what it is and
@@ -120,7 +130,7 @@ manager_round() {
 
 # Its tab: your instructions in a pane above, the agent below, in a session named Manager. When you have a session of
 # that name it is a tab more in it, and nothing of yours there is touched. The agent starts in the folder of its
-# instructions, with this rex-sandbox before any other, so that "rex-sandbox tell" is the one that wrote its role.
+# instructions, with this rex-sandbox before any other and the settings folder of this one, so that "rex-sandbox tell" is the one that wrote its role.
 manager_open() {
   local sid="" block="" view="" got
   [ ! -s "$MG/tab" ] || read -r sid block view <"$MG/tab"
@@ -129,15 +139,15 @@ manager_open() {
     sid=$(api session.list | jq -r '[.sessions[]? | select(.label == "Manager")][0].session_id // empty')
     [ -n "$sid" ] || sid=$(api session.create '{"label": "Manager"}' | jq -r '.session_id // empty')
     [ -n "$sid" ] || die "Rex made no session for the manager"
-    got=$(api session.new_window "$(jq -cn --arg s "$sid" --arg f "$SHELL_FLAVOR" --arg d "$MG" --arg p "$ROOT/bin" --arg a "${REX_SANDBOX_MANAGER_AGENT:-jcode}" \
+    got=$(api session.new_window "$(jq -cn --arg s "$sid" --arg f "$SHELL_FLAVOR" --arg d "$MG" --arg p "$ROOT/bin" --arg h "$STATE" --arg a "${REX_SANDBOX_MANAGER_AGENT:-jcode}" \
       '{session_id: $s, focus: false, window_label: "Manager", layout: {block: {flavor: $f, label: "Manager",
-        options: {cwd: $d, command: ["/bin/sh", "-c", "PATH=\"$1:$PATH\"; export PATH; exec $2", "manager", $p, $a]}}}}')")
+        options: {cwd: $d, command: ["/bin/sh", "-c", "PATH=\"$1:$PATH\" REX_SANDBOX_HOME=$2; export PATH REX_SANDBOX_HOME; exec $3", "manager", $p, $h, $a]}}}}')")
     block=$(jq -r '.block_ids[0] // empty' <<<"$got")
     [ -n "$block" ] || die "Rex opened no tab for the manager"
   fi
   if [ -z "$view" ] || ! manager_alive "$sid" "$view"; then
     view=$("$REX" --autostart=false split -s "$sid" -b "$block" --split=above --ratio 25 --focus=false --shell none --label Instructions --json \
-      -- "$SELF" manager --show 2>/dev/null | jq -r '.block_ids[0] // .block_id // empty')
+      -- env "REX_SANDBOX_HOME=$STATE" "$SELF" manager --show 2>/dev/null | jq -r '.block_ids[0] // .block_id // empty')
   fi
   printf '%s %s %s\n' "$sid" "$block" "$view" >"$MG/tab"
 }

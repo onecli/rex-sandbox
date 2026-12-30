@@ -18,11 +18,12 @@ def facts:
 def seen: [facts[] | {key, value: {text: .mark, stage}}] | from_entries;
 
 # What changed since $seen and is the manager's to know: all that needs someone, all that is done, and an agent that
-# stopped with its work still open. One that goes to sleep or wakes says nothing new. One at work is left alone.
+# stopped with its work still open. One that goes to sleep or wakes says nothing new, also one that was at work when
+# it went. One at work is left alone.
 def news($seen):
   [facts[] | . as $f | $seen[$f.key] as $o
     | select(($o.text // "") != $f.mark)
-    | select($f.stage == "needs" or $f.stage == "done" or ($f.stage == "waiting" and $o.stage == "working"))
+    | select($f.stage == "needs" or $f.stage == "done" or ($f.stage == "waiting" and $o.stage == "working" and ($f.asleep | not)))
     | if $f.stage == "waiting" then .text = "stopped with its work open: " + .text else . end];
 
 def who: .name + (if .alone then "" else " " + .tab end);

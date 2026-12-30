@@ -132,7 +132,7 @@ def box:
     elif $mine == [] then
       [{window: $first, tty: null, kind: null} + (tab(null; $in.prs // []; ([$agents[] | select(.busy)] | length)) | .under = (.say | under($in.prs // [])))]
     else [$mine | to_entries[] | .key as $k | .value
-      | {window, tty: (if $in.awake and .kind == "jcode" then .tty else null end), kind}
+      | {window, block: (.here // null), tty: (if $in.awake and .kind == "jcode" then .tty else null end), kind}
         + (($share[$k | tostring] // []) as $own | tab($who[.sid]; $own; $helpers[.sid] // 0) | .under = (.say | under($own)))] end)
   | map(if $first == null then .window = null | .say += " (no tab open)" else . end
       | if $in.awake then . else .state = null | .say += " (asleep)" end)
