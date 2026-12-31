@@ -164,7 +164,7 @@ as 'cmd_stages --round'
 has "your name" '🔵 WORKING / ⛵ api [my name]'
 echo "ok (a tab that you named keeps your name, and its sandbox still moves)"
 
-echo '[{"number": 5, "url": "https://github.com/o/r/pull/5", "state": "OPEN", "isDraft": false, "statusCheckRollup": [{"conclusion": "SUCCESS"}], "commits": [{"authors": [{"login": "guy"}]}]}]' >"$T/prs"
+echo '[{"number": 5, "url": "https://github.com/o/r/pull/5", "state": "OPEN", "isDraft": false, "statusCheckRollup": [{"conclusion": "SUCCESS"}], "commits": [{"oid": "c1", "authors": [{"login": "guy"}]}]}]' >"$T/prs"
 jcode web false "All done."
 as 'cmd_stages --round'
 has "a pull request" '⛵ web [✅ #5 ready (guy pushed)]'
@@ -172,6 +172,19 @@ touch "$T/no-github"
 as 'cmd_stages --round'
 has "GitHub does not answer" '⛵ web [✅ #5 ready (guy pushed)]'
 echo "ok (a pull request and who pushed to it, which stay when GitHub does not answer)"
+
+rm -f "$T/no-github"
+as 'cmd_sent 7'
+case "$(cat "$T/err")" in *"no open pull request 7"*) ;; *) fail "sent, one that is not there" "$(cat "$T/err")" "no open pull request 7" ;; esac
+as 'cmd_sent "#5"' || fail "sent" "$(cat "$T/err")" "exit 0"
+has "you sent it to review" '⚪ WAITING / ⛵ web [🕐 #5 sent to review (guy pushed)]'
+as 'cmd_sent https://github.com/o/r/pull/5 --undo'
+has "that was a mistake" '⛵ web [✅ #5 ready (guy pushed)]'
+as 'cmd_sent 5'
+sed 's/"c1"/"c2"/' "$T/prs" >"$T/x" && mv "$T/x" "$T/prs"
+as 'cmd_stages --round'
+has "a push after it was sent" '⛵ web [✅ #5 ready (guy pushed)]'
+echo "ok (sent to review: it waits at once, and an undo or a push takes it back)"
 
 change '(.sessions[] | select(.label == "Sandboxes")) |= (.windows = [] | .blocks = [])'
 as 'cmd_stages --round'

@@ -78,6 +78,7 @@ stage_look() { # name awake|asleep me session
   if [ -n "$seen" ] && command -v gh >/dev/null 2>&1; then
     prs=$(stage_pulls "$name" "$me" "$seen")
     printf '%s' "${prs:-[]}" | put_file "$ST/$name.prs"
+    prs=$(jq -c --argjson sent "$(cat "$ST/sent.json" 2>/dev/null || echo '{}')" "$(rules) sent(\$sent)" <<<"${prs:-[]}")
   fi
   out=$(jq -cn --arg name "$name" --argjson awake "$awake" --argjson blocks "${blocks:-[]}" --argjson status "${status:-{\}}" \
     --argjson seen "${seen:-null}" --argjson prs "${prs:-[]}" \
@@ -338,6 +339,12 @@ stage_go() { # session window
 stage_open() { # url
   case "$1" in https://github.com/*) "$REX" open "$1" >/dev/null 2>&1 || open "$1" >/dev/null 2>&1 ;; esac
 }
+# The board's button, in the background: the table follows when the sandboxes were looked at again.
+stage_sent() { # sent|unsent url
+  echo "✓ Noted, the board follows in a few seconds" >"$ST/said"
+  if [ "$1" = sent ]; then set -- "$2"; else set -- "$2" --undo; fi
+  ("$SELF" sent "$@" </dev/null >/dev/null 2>"$ST/said.err" || sed 's/^rex-sandbox: //' "$ST/said.err" | head -1 >"$ST/said") &
+}
 # What the terminal says after an escape: "<0, or 8 with cmd> <column> <row>" when it is a click, else nothing.
 stage_mouse() {
   local c rest=""
@@ -391,7 +398,9 @@ stage_board() {
     # What a click had to say, for ten seconds.
     said=$(cat "$ST/said" 2>/dev/null)
     if [ -n "$said" ]; then
-      if [ $((now - $(file_time "$ST/said"))) -lt 10 ]; then fresh="⚠️  $said"; else rm -f "$ST/said"; fi
+      if [ $((now - $(file_time "$ST/said"))) -lt 10 ]; then
+        case "$said" in ✓*) fresh=$said ;; *) fresh="⚠️  $said" ;; esac
+      else rm -f "$ST/said"; fi
     fi
     case "$fresh" in ⚠*) key=33 ;; *) key=2 ;; esac
     # (No automatic wrap while it is written: a narrow window cuts it.)
@@ -404,20 +413,53 @@ stage_board() {
     else quick=$((quick + 1)); [ "$quick" -lt 5 ] || return 0; fi
     case "$key" in
       r | R) ("$SELF" stages --round </dev/null >/dev/null 2>&1 &) ;;
+      s | S)
+        echo "✓ Which one did you send to review? Press its number" >"$ST/said"
+        printf '\033[?7l\033[%d;1H\033[2K%s%s\033[?7h' "$lines" "$edge" "$(cat "$ST/said")"
+        IFS= read -rsn1 -t 5 key
+        rm -f "$ST/said"
+        case "$key" in [1-9]) to=$(printf '%s\n' "$urls" | sed -n "${key}p"); [ -z "$to" ] || stage_sent sent "$to" ;; esac
+        ;;
       [1-9]) stage_open "$(printf '%s\n' "$urls" | sed -n "${key}p")" ;;
       $'\033')
         read -r held cols rows <<<"$(stage_mouse)"
         [ -n "$rows" ] || continue
         to=$(jq -r --argjson x "$cols" --argjson y "$rows" '[.hits[]? | select(.row == $y and .from <= $x and .to >= $x)][0] // empty
-          | if .url then .url else "\(.session) \(.window // "")" end' <<<"$got")
+          | if .act then "\(.act) \(.url)" elif .url then .url else "\(.session) \(.window // "")" end' <<<"$got")
         case "$to" in
           "") ;;
+          "sent "* | "unsent "*) stage_sent "${to%% *}" "${to#* }" ;;
           # (With cmd held the app opens a link itself. Twice would be two tabs.)
           https://*) [ "$held" = 8 ] || stage_open "$to" ;;
           *) (stage_go "${to%% *}" "${to#* }" </dev/null >/dev/null 2>&1 &) ;;
         esac
         ;;
     esac
+  done
+}
+
+# "rex-sandbox sent <number or address> [--undo]": you asked for a review where GitHub does not see it, as in a chat. A
+# note on this computer, nothing is sent to anyone.
+cmd_sent() {
+  need jq
+  local undo="" what="" got n i
+  for i in "$@"; do case "$i" in --undo) undo=1 ;; -*) die "usage: rex-sandbox sent <pull request> [--undo]" ;; *) what=$i ;; esac; done
+  what=${what#\#}
+  [ -n "$what" ] || die "usage: rex-sandbox sent <pull request> [--undo]"
+  got=$(cat "$ST"/*.prs 2>/dev/null | jq -cs --arg w "$what" 'add // [] | unique_by(.url) | map(select(.state == "OPEN" and (.url == $w or (.number | tostring) == $w)))')
+  n=$(jq length <<<"${got:-[]}")
+  [ "$n" != 0 ] || die "no open pull request $what is on the board"
+  [ "$n" = 1 ] || die "several are named #$what, give its address: $(jq -r 'map(.url) | join(" ")' <<<"$got")"
+  jq -e '.[0].head' <<<"$got" >/dev/null || die "#$what was not looked at yet, try again in a minute"
+  { cat "$ST/sent.json" 2>/dev/null || echo '{}'; } | jq -c --argjson p "$got" --arg undo "$undo" --argjson now "$(date +%s)" \
+    '$p[0] as $p | if $undo != "" then del(.[$p.url]) else .[$p.url] = {head: $p.head, at: $now} end' | put_file "$ST/sent.json" || die "it could not be noted"
+  if [ -n "$undo" ]; then echo "#$(jq -r '.[0].number' <<<"$got") is not sent to review any more"
+  else echo "#$(jq -r '.[0].number' <<<"$got") is sent to review, until it is answered or pushed to"; fi
+  # Shown at once. A round that is under way read the old note, so this one comes after it.
+  [ -e "$ST/on" ] || return 0
+  for i in $(seq 1 30); do
+    if stage_lock; then stage_round; return 0; fi
+    sleep 1
   done
 }
 

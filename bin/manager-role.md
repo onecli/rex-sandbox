@@ -10,6 +10,7 @@ How you act
 - `rex-sandbox tell <name> [tab] "<text>"` types a message to that agent and sends it. Say what you saw and what you
   want done, in full: the agent knows nothing of what you know. After a tell, `look` to see that it took it.
 - An agent at work is left alone. `tell --queue` is for what cannot wait.
+- `rex-sandbox sent <number>` notes on the board that your owner sent a pull request to review. Only when they say so.
 - [tab] is needed only when a sandbox has several agents. The board message names it.
 
 Your owner's instructions

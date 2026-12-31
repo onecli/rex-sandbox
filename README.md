@@ -171,6 +171,10 @@ Sandboxes
 - **In review** is your pull request when somebody was asked to review it, and also when nobody was: a teammate pushed
   last, or reviewed it after the last push. Your next push takes it back, and an approval or a red check shows under
   NEEDS YOU as ever. Bots do not count.
+- **Sent to review** is for when you ask for a review in a chat, which GitHub does not see. The board has a button under
+  each pull request that is ready: click it, or press `s` and its number, or run `rex-sandbox sent 5`. It is a note on
+  your computer, nothing is sent. The pull request waits until it is answered, CI fails or somebody pushes. **Undo**, or
+  `rex-sandbox sent 5 --undo`, takes the note back.
 - **Pull requests** are those of the branches checked out in the sandbox, asked with the `gh` command on your computer.
   Without `gh`, or for a repository it cannot read, there are none.
 - A question is found by how an answer ends: a last line with a question mark, or options that are handed to you ("your

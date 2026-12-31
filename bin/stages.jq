@@ -51,14 +51,23 @@ def pulls($me; $repo; $branch; $dir):
             | select((.authorAssociation // "") as $a | ["OWNER", "MEMBER", "COLLABORATOR"] | index($a))
             | select((.author.login // "") != $me and .state != "DISMISSED" and (.submittedAt // "") > ($c.committedDate // ""))
             | .author.login] | last end),
-    of: [$repo, $branch], dir: $dir}];
+    head: ((.commits // []) | last | .oid // null), of: [$repo, $branch], dir: $dir}];
+
+# You sent it to review where GitHub does not see it, as in a chat, and said so ("rex-sandbox sent"). $sent has the commit
+# it was sent at, by address: {<url>: {head, at}}. A push after that takes it back.
+def sent($sent): map(if .head != null and $sent[.url].head == .head then .sent = true else . end);
 
 # How one is named: by its number, and by its repository too when the sandbox has another of that number ("tagged").
 def pr: .tag // "#\(.number)";
 def tagged: . as $all | map(. as $p | if any($all[]; .number == $p.number and .url != $p.url)
   then .tag = ((.of[0] // "" | split("/") | last // "") + "#\(.number)") else . end);
-def held: .asked > 0 or (.with != null and (.draft | not));
-def review: "in review" + (if .with and .by == null then " by " + .with else "" end);
+def held: .asked > 0 or ((.with != null or .sent) and (.draft | not));
+def review: if .sent and .with == null and .asked == 0 then "sent to review"
+  else "in review" + (if .with and .by == null then " by " + .with else "" end) end;
+# The button that the board has for each: it was sent to review, or that was a mistake.
+def acts: [.[] | select(.state == "OPEN" and .ci == "green" and (.draft | not) and .head != null
+    and .review != "APPROVED" and .review != "CHANGES_REQUESTED" and .with == null and .asked == 0)
+  | {act: (if .sent then "unsent" else "sent" end), pr: pr, url}];
 def why: if .ci == "running" then "CI running" elif held then review else "draft" end;
 def pushed: [.[] | select(.by) | .by] | unique | if length > 0 then " (" + join(", ") + " pushed)" else "" end;
 
@@ -149,10 +158,10 @@ def box:
   | (if .seen == null and (.prs // []) == [] then
       [{window: $first, tty: null, kind: null, stage: "unknown", rank: 0, say: "not looked at yet", state: null}]
     elif $mine == [] then
-      [{window: $first, tty: null, kind: null} + (tab(null; $in.prs // []; ([$agents[] | select(.busy)] | length)) | .under = (.say | under($in.prs // [])))]
+      [{window: $first, tty: null, kind: null} + (tab(null; $in.prs // []; ([$agents[] | select(.busy)] | length)) | .under = (.say | under($in.prs // [])) | .acts = ($in.prs // [] | acts))]
     else [$mine | to_entries[] | .key as $k | .value
       | {window, block: (.here // null), tty: (if $in.awake and .kind == "jcode" then .tty else null end), kind}
-        + (($share[$k | tostring] // []) as $own | tab($who[.sid]; $own; $helpers[.sid] // 0) | .under = (.say | under($own)))] end)
+        + (($share[$k | tostring] // []) as $own | tab($who[.sid]; $own; $helpers[.sid] // 0) | .under = (.say | under($own)) | .acts = ($own | acts))] end)
   | map(if $first == null then .window = null | .say += " (no tab open)" else . end
       | if $in.awake then . else .state = null | .say += " (asleep)" end)
   | sort_by((.stage as $s | stages | index($s)), .rank)
@@ -170,7 +179,8 @@ def cols: [explode[] | if . == 65039 or . == 8205 then 0
     else 1 end] | add // 0;
 def blank($n): if $n > 0 then " " * $n else "" end;
 
-# A line is a list of pieces, {s, style, to}: "to" is where a click on it goes, {url} or {session, window}.
+# A line is a list of pieces, {s, style, to}: "to" is where a click on it goes, {url} or {session, window}, or what it
+# does, {act, url}.
 def width: [.[].s | cols] | add // 0;
 # The words of a text in lines of <width> columns, <most> lines at most. A pull request's number is a piece of its own.
 def wrap($room; $most; $words; $style; $to):
@@ -191,7 +201,8 @@ def words($links; $urls; $style; $to):
            {s: $n, style: "4", to: {url: $u}}, (if $m.z != "" then {s: $m.z, style: $style, to: $to} else empty end)] end];
 
 # The table, from all sandboxes, for a window of <columns> by <rows>: {text, urls, hits}. "urls" are what the keys 1 to 9
-# open, and "hits" where a click goes: {row, from, to, url} or {row, from, to, session, window}.
+# open, and "hits" where a click goes: {row, from, to, url}, with an "act" for a button, or
+# {row, from, to, session, window}.
 # A wide window has the names on the left and what they say on the right. A narrow one, as a phone, has it all in one
 # column. Each sandbox has a line of air after it, for as long as there is room.
 # (Not $cols and $width: a parameter of that name would hide the function above.)
@@ -215,7 +226,10 @@ def board($now; $columns; $rows; $told):
       | ($all[1:] | join(" ") | words($x.links; $urls; "0"; $to)) as $w
       | (wrap($room - 3; (if $wide then 2 else 4 end); $w; "0"; $to) | to_entries | map((if .key == 0 then [{s: $mark, style: "0", to: $to}, {s: blank(3 - ($mark | cols)), style: "0", to: null}] else [{s: "   ", style: "0", to: null}] end) + .value) | .[]),
         ((.under // "") | if . == "" then empty elif $wide then . else split("  ")[] end
-          | words($x.links; $urls; "2"; null) as $w | wrap($room - 3; 2; $w; "2"; null) | map([{s: "   ", style: "0", to: null}] + .) | .[]);
+          | words($x.links; $urls; "2"; null) as $w | wrap($room - 3; 2; $w; "2"; null) | map([{s: "   ", style: "0", to: null}] + .) | .[]),
+        ((.acts // [])[] | {act, url} as $do | [{s: "   ", style: "0", to: null}]
+          + (if .act == "sent" then [{s: " Sent to review ", style: "7", to: $do}, {s: " \(.pr)", style: "2", to: null}]
+             else [{s: "Undo", style: "2;4", to: $do}, {s: " sent \(.pr)", style: "2", to: null}] end));
     def one:
       . as $x | {s: ("⛵ " + ($x.name | cut($left - 4))), style: (if $x.session then "1;4" else "1" end), to: (if $x.session then {session: $x.session, window: $x.tabs[0].window} else null end)} as $name
       | [.tabs | to_entries[] | .key as $k | .value | said($x; $k == 0)] as $tabs
@@ -234,7 +248,7 @@ def board($now; $columns; $rows; $told):
   # (The lines at the bottom are the board's own: three, and air.)
   table(true) as $airy | (if ($airy | length) + 3 <= $rows then $airy else table(false) end)
   | (if length + 3 > $rows then .[:([$rows - 4, 1] | max)] + [[{s: "\(blank($edge))… and more. Make the window taller to see it", style: "2", to: null}]] else . end)
-  | {text: ([.[] | [.[] | if .to.url then "\u001b]8;;\(.to.url)\u001b\\\u001b[\(.style)m\(.s)\u001b[0m\u001b]8;;\u001b\\" elif .style == "0" then .s else "\u001b[\(.style)m\(.s)\u001b[0m" end] | add // ""] | join("\n")),
+  | {text: ([.[] | [.[] | if .to.url and (.to.act | not) then "\u001b]8;;\(.to.url)\u001b\\\u001b[\(.style)m\(.s)\u001b[0m\u001b]8;;\u001b\\" elif .style == "0" then .s else "\u001b[\(.style)m\(.s)\u001b[0m" end] | add // ""] | join("\n")),
      urls: $urls,
      hits: [to_entries[] | .key as $row | .value | reduce .[] as $p ({at: 1, out: []}; ($p.s | cols) as $n
        | (if $p.to and $n > 0 then .out += [$p.to + {row: ($row + 1), from: .at, to: (.at + $n - 1)}] else . end) | .at += $n) | .out[]]};

@@ -19,6 +19,7 @@
 #   rex-sandbox manager on|off   an agent in a tab of yours that is told what changes on the board (see bin/manager.sh)
 #   rex-sandbox tell <name> [tab] <text>   type a message to the agent of a sandbox, and send it
 #   rex-sandbox look <name> [tab]          the last screen of that agent
+#   rex-sandbox sent <pull request> [--undo]   the board says that you sent it to review. Nothing is sent
 #
 # Add --json to new, list, wake and projects for one JSON answer on standard output.
 # Settings come from flags, then REX_SANDBOX_* variables, then ~/.config/rex-sandbox/config (KEY=value lines).
@@ -1543,6 +1544,11 @@ case "$cmd" in
     . "$ROOT/bin/stages.sh"
     cmd_stages "$@"
     ;;
+  sent)
+    # shellcheck source=stages.sh
+    . "$ROOT/bin/stages.sh"
+    cmd_sent "$@"
+    ;;
   manager | tell | look)
     # shellcheck source=stages.sh
     . "$ROOT/bin/stages.sh"
@@ -1555,6 +1561,6 @@ case "$cmd" in
   paste) cmd_paste "$@" ;;
   refresh) cmd_refresh "$@" ;;
   doctor) cmd_doctor "$@" ;;
-  help | -h | --help) sed -n '2,24p' "$SELF" | sed 's/^# \{0,1\}//' ;;
+  help | -h | --help) sed -n '2,25p' "$SELF" | sed 's/^# \{0,1\}//' ;;
   *) die "unknown command $cmd. Try: rex-sandbox help" ;;
 esac

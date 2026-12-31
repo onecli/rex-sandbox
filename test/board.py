@@ -5,6 +5,7 @@ It stays open when no key is pressed, no line is wider than the window, a click 
 a click on a pull request opens that, and it ends with its terminal.
 """
 import fcntl
+import glob
 import os
 import pty
 import re
@@ -75,7 +76,7 @@ def board(cols, rows):
             if word in l:
                 x = wide(l[: l.index(word)]) + 1
                 os.write(fd, b"\033[<%d;%d;%dM\033[<%d;%d;%dm" % (button, x, y, button, x, y))
-                watch(2.5)
+                watch(3)
                 return
         bad.append("%s: nothing to click: %s" % (name, word))
 
@@ -93,6 +94,20 @@ def board(cols, rows):
     click("#5")
     if "open https://github.com/o/r/pull/5" not in calls():
         bad.append("%s: a click on a pull request: %r" % (name, calls()))
+    # The button, and the key with a number, write the same note. (With the stages off, so that no round runs here.)
+    for how in ("button", "key"):
+        for f in glob.glob(T + "/state/stages/*/sent.json") + glob.glob(T + "/state/stages/*/on"):
+            os.remove(f)
+        if how == "button":
+            click("Sent to review")
+        else:
+            os.write(fd, b"s")
+            watch(0.5)
+            os.write(fd, b"1")
+            watch(3)
+        note = "".join(open(f).read() for f in glob.glob(T + "/state/stages/*/sent.json"))
+        if "https://github.com/o/r/pull/5" not in note:
+            bad.append("%s: sent to review, by its %s: %r" % (name, how, note))
     if os.waitpid(pid, os.WNOHANG)[0]:
         bad.append(name + ": it closed by itself")
         return

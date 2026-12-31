@@ -124,6 +124,17 @@ is "an agent asks: its pull requests are in a line of their own" "$under | box |
 is "a tab that names them all has no such line" 'B([T("a"; "/h")]; [A("a"; "ok"; false; null)]; [P(5; "/h")]) | box | .tabs[0].under | tostring' ''
 is "#51 is not #5" '[P(5; "/h")] as $p | "see #51" | under($p)' '#5 ready'
 is "that line says who pushed" '[P(5; "/h"), (P(6; "/h") | .ci = "running" | .by = "guy")] as $p | "Go on?" | under($p)' '#5 ready  #6 CI running (guy pushed)'
+snt='{"u5": {head: "c1"}}'
+is "you sent it to review where GitHub does not see it" \
+  "B([T(\"a\"; \"/h\")]; [A(\"a\"; \"ok\"; false; null)]; [P(5; \"/h\") | .head = \"c1\"] | sent($snt)) | box | show" 'waiting: w1 🕐 #5 sent to review'
+is "a push after that takes it back" \
+  "B([T(\"a\"; \"/h\")]; [A(\"a\"; \"ok\"; false; null)]; [P(5; \"/h\") | .head = \"c2\"] | sent($snt)) | box | show" 'needs: w1 ✅ #5 ready'
+is "sent, and then: approved, changes asked, red, a teammate has it" \
+  "[{review: \"APPROVED\"}, {review: \"CHANGES_REQUESTED\"}, {ci: \"red\"}, {with: \"guy\"}] | map(. as \$x | B([T(\"a\"; \"/h\")]; [A(\"a\"; \"ok\"; false; null)]; [P(5; \"/h\") + {head: \"c1\"} + \$x] | sent($snt)) | box | .tabs[0] | .say + (.acts | length | tostring)) | join(\" / \")" \
+  '✅ #5 approved, merge?0 / ⚠️ #5 changes asked0 / ⚠️ #5 CI is red0 / 🕐 #5 in review by guy0'
+is "its button, and the one that undoes it" \
+  "[P(5; \"/h\"), P(6; \"/h\") | .head = \"c1\"] | sent($snt) | [B([T(\"a\"; \"/h\")]; [A(\"a\"; \"ok\"; false; null)]; .) | box | .since = 0] | board(0; 120; 40) | [.hits[] | select(.act) | \"\(.act) \(.url) \(.to - .from + 1)\"] | join(\", \")" \
+  'unsent u5 4, sent u6 16'
 plain='gsub("\u001b\\[[0-9;]*m"; "") | gsub("\u001b\\]8;;[^\u001b]*\u001b\\\\"; "")'
 is "the board: a key before each pull request, and what the keys open" \
   "[$under | box | .since = 0] | board(0; 120; 40) | (.text | $plain | split(\"\\n\") | map(sub(\"^ +\"; \"\")) | join(\"|\")) + \" => \" + (.urls | join(\",\"))" \
