@@ -462,11 +462,16 @@ stage_board() {
   done
 }
 
+# The pull requests of each sandbox that is on the board, a list for each.
+stage_known() {
+  local n
+  for n in $(jq -r '.[].name' "$ST/board.json" 2>/dev/null); do cat "$ST/$n.prs" 2>/dev/null; echo; done
+}
 # The notes of what you sent to review that are over are taken out, so that they do not come back.
-stage_sent_over() {
+stage_sent_over() { # (by the sandboxes of the board alone: one that was deleted leaves what it last knew)
   local was now
   was=$(jq -c . "$ST/sent.json" 2>/dev/null) && [ -n "$was" ] || return 0
-  now=$(cat "$ST"/*.prs 2>/dev/null | jq -cs --argjson sent "$was" "$(rules) add // [] | . as \$prs | \$sent | still_sent(\$prs)") && [ -n "$now" ] || return 0
+  now=$(stage_known | jq -cs --argjson sent "$was" "$(rules) add // [] | . as \$prs | \$sent | still_sent(\$prs)") && [ -n "$now" ] || return 0
   [ "$now" = "$was" ] || printf '%s' "$now" | put_file "$ST/sent.json"
 }
 
@@ -478,7 +483,7 @@ cmd_sent() {
   for i in "$@"; do case "$i" in --undo) undo=1 ;; -*) die "usage: rex-sandbox sent <pull request> [--undo]" ;; *) what=$i ;; esac; done
   what=${what#\#}
   [ -n "$what" ] || die "usage: rex-sandbox sent <pull request> [--undo]"
-  got=$(cat "$ST"/*.prs 2>/dev/null | jq -cs --arg w "$what" 'add // [] | unique_by(.url) | map(select(.state == "OPEN" and (.url == $w or (.number | tostring) == $w)))')
+  got=$(stage_known | jq -cs --arg w "$what" 'add // [] | unique_by(.url) | map(select(.state == "OPEN" and (.url == $w or (.number | tostring) == $w)))')
   n=$(jq length <<<"${got:-[]}")
   [ "$n" != 0 ] || die "no open pull request $what is on the board"
   [ "$n" = 1 ] || die "several are named #$what, give its address: $(jq -r 'map(.url) | join(" ")' <<<"$got")"

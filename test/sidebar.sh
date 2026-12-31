@@ -202,6 +202,10 @@ sed 's/SUCCESS/FAILURE/' "$T/green" >"$T/prs"
 as 'cmd_stages --round'
 cp "$T/green" "$T/prs"
 as 'cmd_stages --round'
+as 'cmd_sent 5'
+as 'jq -c "map(.ci = \"red\")" "$ST/web.prs" >"$ST/deleted.prs"; cmd_stages --round; rm -f "$ST/deleted.prs"'
+has "what a deleted sandbox last knew ends no note" '⛵ web [🕐 #5 sent to review (guy pushed)]'
+as 'cmd_sent 5 --undo'
 has "sent, then CI failed, and passed on the same commit" '⛵ web [✅ #5 ready (guy pushed)]'
 echo "ok (a note that CI ended does not come back)"
 as 'echo {} >"$ST/sent.json"; : >"$ST/lock"; (sleep 3; echo "{\"u\":{\"head\":\"x\"}}" >"$ST/sent.json"; rm -f "$ST/lock") & cmd_sent 5; wait; jq -r "keys | join(\" \")" "$ST/sent.json"'

@@ -91,7 +91,7 @@ manager_round() {
   rm -f "$MG/lock"
 }
 manager_round_do() {
-  local seen news sum="" changed=false role="" msg now sid="" block="" view="" state pid
+  local seen news sum="" changed=false role="" msg now sid="" block="" view="" state pid board
   [ -e "$MG/on" ] && [ -s "$ST/board.json" ] || return 0
   # Its tab was closed: it is opened again, as the board's is. The agent in it is a new one, so it is told what it is and
   # all that needs someone, but by the next round: one that only just started would lose what is typed to it.
@@ -113,14 +113,16 @@ manager_round_do() {
     manager_note "$pid"
     if ! manager_alive "$sid" "${view:-none}" || pane_bare "$(pane_pid "$sid" "$view")"; then manager_open; fi
   fi
+  # Read once: a round of the stages can write a new one meanwhile, and what only that one says would be taken for told.
+  board=$(cat "$ST/board.json")
   seen=$(cat "$MG/seen.json" 2>/dev/null)
   [ -n "$seen" ] || seen='{}'
-  news=$(jq -c --argjson seen "$seen" "$(manager_rules) news(\$seen)" "$ST/board.json") || return 1
+  news=$(jq -c --argjson seen "$seen" "$(manager_rules) news(\$seen)" <<<"$board") || return 1
   [ ! -f "$MG/instructions.md" ] || sum=$(cksum <"$MG/instructions.md")
   [ -f "$MG/sum" ] || role=$(manager_role)
   [ "$sum" = "$(cat "$MG/sum" 2>/dev/null)" ] && [ -f "$MG/sum" ] || changed=true
   if [ "$news" = '[]' ] && [ "$changed" = false ]; then
-    jq -c "$(manager_rules) seen" "$ST/board.json" | put_file "$MG/seen.json"
+    jq -c "$(manager_rules) seen" <<<"$board" | put_file "$MG/seen.json"
     return 0
   fi
   now=$(date +%s)
@@ -134,7 +136,7 @@ manager_round_do() {
     [ "$state" != working ] || return 0
     "$REX" --autostart=false send --submit -s "$sid" -b "$block" -- "$msg" >/dev/null 2>&1 || return 1
   fi
-  jq -c "$(manager_rules) seen" "$ST/board.json" | put_file "$MG/seen.json"
+  jq -c "$(manager_rules) seen" <<<"$board" | put_file "$MG/seen.json"
   printf '%s' "$sum" >"$MG/sum"
   : >"$MG/woke"
 }

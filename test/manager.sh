@@ -180,6 +180,19 @@ out=$(cat "$M/outbox")
 has "your instructions changed: told at once, though it was told a moment ago" "$out" "Only tell me when CI is red."
 has "with no news of the board" "$out" "[Board] nothing new on the board"
 
+# A round of the stages writes a new board while the manager is told of the old one.
+rm -f "$M/outbox"
+board '[box("api"; "sa"; [tab("window:aaaa"; "needs"; "❓ The first?")])]'
+cp "$D/board.json" "$T/first"
+board '[box("api"; "sa"; [tab("window:aaaa"; "needs"; "❓ The second?")])]'
+cp "$D/board.json" "$T/second"
+cp "$T/first" "$D/board.json"
+old "$M/woke"
+as 'file_time() { cp "$T/second" "$ST/board.json"; echo 0; }; manager_round'
+old "$M/woke"
+as 'manager_round'
+is "a question that came while it was told of another is told too" "$(grep -c -e 'The first' -e 'The second' "$M/outbox")" 2
+
 # ---- its tab
 as 'cmd_manager off; cmd_manager on' || fail "on" "$(cat "$T/err")" "it is on"
 is "a session of its own, the agent in the folder of its instructions, and those above it" "$(calls)" \
