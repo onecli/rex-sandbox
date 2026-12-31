@@ -86,17 +86,17 @@ is "a teammate has it in hand: in review, though nobody was asked" \
 is "approved or red, it is yours again" \
   '[{review: "APPROVED"}, {ci: "red"}] | map(. as $x | B([T("a"; "/h")]; [A("a"; "ok"; false; null)]; [P(5; "/h") + {with: "guy"} + $x]) | box | show) | join(" / ")' \
   'needs: w1 ✅ #5 approved, merge? / needs: w1 ⚠️ #5 CI is red'
-# with <what> <who opened it> <who pushed last> <who reviewed> <their association> <when> <who has it>
+# with <what> <who opened it> <who pushed last> <who reviewed> <their association> <the commit they saw> <who has it>
 with() {
-  is "$1" "[{number: 5, author: {login: \"$2\"}, commits: [{committedDate: \"2026-01-02\", authors: [{login: \"$3\"}]}],
-    latestReviews: [{author: {login: \"$4\"}, authorAssociation: \"$5\", state: \"COMMENTED\", submittedAt: \"$6\"}]}] | pulls(\"me\"; \"o/r\"; \"b\"; \"/h\") | .[0].with | tostring" "$7"
+  is "$1" "[{number: 5, author: {login: \"$2\"}, commits: [{oid: \"c2\", authors: [{login: \"$3\"}]}],
+    reviews: [{author: {login: \"$4\"}, authorAssociation: \"$5\", state: \"COMMENTED\", commit: {oid: \"$6\"}}]}] | pulls(\"me\"; \"o/r\"; \"b\"; \"/h\") | .[0].with | tostring" "$7"
 }
-with "in hand: a teammate pushed last" me guy x NONE 2026-01-01 guy
-with "in hand: a teammate reviewed after your push" me me guy MEMBER 2026-01-03 guy
-with "your push after a review takes it back" me me guy MEMBER 2026-01-01 null
-with "a bot that reviews has nothing in hand" me me greptile-apps NONE 2026-01-03 null
-with "a bot that pushes has nothing in hand" me 'fix[bot]' x NONE 2026-01-01 null
-with "what somebody else opened waits for you" guy guy x NONE 2026-01-01 null
+with "in hand: a teammate pushed last" me guy x NONE c1 guy
+with "in hand: a teammate reviewed after your push" me me guy MEMBER c2 guy
+with "your push after a review takes it back" me me guy MEMBER c1 null
+with "a bot that reviews has nothing in hand" me me greptile-apps NONE c2 null
+with "a bot that pushes has nothing in hand" me 'fix[bot]' x NONE c1 null
+with "what somebody else opened waits for you" guy guy x NONE c1 null
 
 # ---- agents that tell Rex themselves
 claude='B([(T(""; "/h") | .kind = "claude")]; []; [])'
@@ -132,6 +132,9 @@ is "a push after that takes it back" \
 is "sent, and then: approved, changes asked, red, a teammate has it" \
   "[{review: \"APPROVED\"}, {review: \"CHANGES_REQUESTED\"}, {ci: \"red\"}, {with: \"guy\"}] | map(. as \$x | B([T(\"a\"; \"/h\")]; [A(\"a\"; \"ok\"; false; null)]; [P(5; \"/h\") + {head: \"c1\"} + \$x] | sent($snt)) | box | .tabs[0] | .say + (.acts | length | tostring)) | join(\" / \")" \
   '✅ #5 approved, merge?0 / ⚠️ #5 changes asked0 / ⚠️ #5 CI is red0 / 🕐 #5 in review by guy0'
+is "a note is over once it is red, answered or merged, and the others stand" \
+  '[P(1; "/h"), (P(2; "/h") | .ci = "red"), (P(3; "/h") | .review = "CHANGES_REQUESTED"), (P(4; "/h") | .state = "MERGED")] as $p
+    | {u1: 1, u2: 1, u3: 1, u4: 1, u9: 1} | still_sent($p) | keys | join(" ")' 'u1 u9'
 is "its button, and the one that undoes it" \
   "[P(5; \"/h\"), P(6; \"/h\") | .head = \"c1\"] | sent($snt) | [B([T(\"a\"; \"/h\")]; [A(\"a\"; \"ok\"; false; null)]; .) | box | .since = 0] | board(0; 120; 40) | [.hits[] | select(.act) | \"\(.act) \(.url) \(.to - .from + 1)\"] | join(\", \")" \
   'unsent u5 4, sent u6 16'
@@ -143,6 +146,11 @@ is "the board: for how long it is at work" '[B([T("a"; "/h")]; [A("a"; ""; true;
 is "the board on a phone: whole words, and each pull request on a line of its own" \
   "[$under | box | .since = 0 | .tabs[0].say = \"❓ Do you want me to check what changed in it and go on?\"] | board(0; 40; 40) | (.text | $plain | split(\"\\n\") | join(\"|\"))" \
   '| 🟠 NEEDS YOU  1|| ⛵ x|    ❓ Do you want me to check what|       changed in it and go on?|       [1] #5 ready|       [2] #6 CI running|'
+is "two pull requests in one word: each has its key and its link" \
+  '{"#5": "u5", "#6": "u6"} as $l | "see (#5/#6)?" | words($l; ["u5", "u6"]; "0"; null) | [.[][] | .s + (if .to.url and .style == "4" then "=" + .to.url else "" end)] | join("|")' \
+  'see|[1] |(|#5=u5|/|[2] |#6=u6|)?'
+is "a long word of wide letters fits its window, by columns" \
+  '([range(60)] | map("\u6f22") | join("")) as $t | ([$t | words({}; []; "0"; null)[]] | wrap(20; 2; .; "0"; null)) | map(width) | tostring' '[19]'
 is "a low window: no air, then what fits" "[range(9) as \$i | $under | box | .since = 0] | [board(0; 120; 40, 24, 10) | .text | split(\"\\n\") | length] | tostring" '[30,20,7]'
 is "a click on the name and on a pull request" \
   "[$under | box | .since = 0 | .session = \"s\"] | board(0; 120; 40).hits | [(.[] | select(.row == 4 and .from == 5) | \"\\(.session) \\(.window)\"), (.[] | select(.row == 5) | .url)] | unique | join(\" \")" 's w1 u5 u6'

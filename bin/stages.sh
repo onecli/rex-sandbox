@@ -51,7 +51,7 @@ stage_pulls() { # name me repos.json
   while IFS=$'\037' read -r repo branch dir; do
     case "$branch" in "" | main | master) continue ;; esac
     if got=$(gh pr list -R "$repo" --head "$branch" --state all --limit 1 \
-      --json number,url,state,isDraft,author,reviewDecision,reviewRequests,latestReviews,statusCheckRollup,commits 2>/dev/null) && [ -n "$got" ]; then
+      --json number,url,state,isDraft,author,reviewDecision,reviewRequests,reviews,statusCheckRollup,commits 2>/dev/null) && [ -n "$got" ]; then
       printf '%s' "$got" | jq -c --arg me "$me" --arg r "$repo" --arg b "$branch" --arg d "$dir" "$(rules) pulls(\$me; \$r; \$b; \$d)"
     else
       printf '%s' "${known:-[]}" | jq -c --arg r "$repo" --arg b "$branch" '[.[] | select(.of == [$r, $b])]'
@@ -117,6 +117,7 @@ EOF
 stage_round() {
   local shown now sid win say key was set cur stage id want have used="" name tty state
   stage_all || return 1
+  stage_sent_over
   # Turned off meanwhile (looking takes a few seconds): nothing is changed any more.
   [ -e "$ST/on" ] || return 0
   shown=$(cat "$ST/shown.json" 2>/dev/null)
@@ -436,6 +437,14 @@ stage_board() {
         ;;
     esac
   done
+}
+
+# The notes of what you sent to review that are over are taken out, so that they do not come back.
+stage_sent_over() {
+  local was now
+  was=$(jq -c . "$ST/sent.json" 2>/dev/null) && [ -n "$was" ] || return 0
+  now=$(cat "$ST"/*.prs 2>/dev/null | jq -cs --argjson sent "$was" "$(rules) add // [] | . as \$prs | \$sent | still_sent(\$prs)") && [ -n "$now" ] || return 0
+  [ "$now" = "$was" ] || printf '%s' "$now" | put_file "$ST/sent.json"
 }
 
 # "rex-sandbox sent <number or address> [--undo]": you asked for a review where GitHub does not see it, as in a chat. A

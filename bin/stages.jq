@@ -35,7 +35,8 @@ def question:
 
 # From what gh answers for a branch: {number, url, state, draft, asked, review, ci, by, with}. "by" is who pushed last, when it
 # was not you. "with" is who has your pull request in hand though nobody was asked: a teammate who pushed last, or who
-# reviewed after the last push. A bot has nothing in hand, and what somebody else opened waits for you.
+# reviewed the last commit (by the commit, not the time: one made before a review can be pushed after it). A bot has
+# nothing in hand, and what somebody else opened waits for you.
 def pulls($me; $repo; $branch; $dir):
   [.[] | {number, url, state, draft: .isDraft, asked: ((.reviewRequests // []) | length), review: (.reviewDecision // ""),
     ci: ([(.statusCheckRollup // [])[] | (.conclusion // "") as $c | if $c != "" then $c else (.state // "") end]
@@ -47,15 +48,19 @@ def pulls($me; $repo; $branch; $dir):
     with: (((.commits // []) | last // {}) as $c | ($c.authors // [] | first | .login // "") as $by
       | if $me == "" or (.author.login // "") != $me then null
         elif $by != "" and $by != $me and ($by | endswith("[bot]") | not) then $by
-        else [(.latestReviews // [])[]
+        else [(.reviews // [])[]
             | select((.authorAssociation // "") as $a | ["OWNER", "MEMBER", "COLLABORATOR"] | index($a))
-            | select((.author.login // "") != $me and .state != "DISMISSED" and (.submittedAt // "") > ($c.committedDate // ""))
+            | select((.author.login // "") != $me and .state != "DISMISSED" and (.commit.oid // "") != "" and .commit.oid == $c.oid)
             | .author.login] | last end),
     head: ((.commits // []) | last | .oid // null), of: [$repo, $branch], dir: $dir}];
 
 # You sent it to review where GitHub does not see it, as in a chat, and said so ("rex-sandbox sent"). $sent has the commit
 # it was sent at, by address: {<url>: {head, at}}. A push after that takes it back.
 def sent($sent): map(if .head != null and $sent[.url].head == .head then .sent = true else . end);
+# The notes that still stand, from all of them: one that was answered, or whose CI failed, is over, also when the same
+# commit is green later. $prs is every pull request that is known.
+def still_sent($prs): . as $sent
+  | reduce ($prs[] | select(.state != "OPEN" or .ci == "red" or .review == "CHANGES_REQUESTED" or .review == "APPROVED")) as $p ($sent; del(.[$p.url]));
 
 # How one is named: by its number, and by its repository too when the sandbox has another of that number ("tagged").
 def pr: .tag // "#\(.number)";
@@ -177,6 +182,10 @@ def cols: [explode[] | if . == 65039 or . == 8205 then 0
     elif (. >= 127744 and . <= 129791) or . == 9203 or . == 9898 or . == 9899 or . == 9925 or . == 9989 or . == 10067 or . == 9888
       or (. >= 4352 and . <= 4447) or (. >= 11904 and . <= 42191) or (. >= 44032 and . <= 55203) or (. >= 63744 and . <= 64255) or (. >= 65280 and . <= 65376) then 2
     else 1 end] | add // 0;
+# Cut to <n> columns, not characters: "take" what fits, "fit" with a mark that something was cut.
+def take($n): reduce (explode[] | [.] | implode) as $c ({w: 0, s: "", full: false};
+    ($c | cols) as $k | if .full or .w + $k > $n then .full = true else .w += $k | .s += $c end) | .s;
+def fit($n): if cols > $n then take($n - 1) + "…" else . end;
 def blank($n): if $n > 0 then " " * $n else "" end;
 
 # A line is a list of pieces, {s, style, to}: "to" is where a click on it goes, {url} or {session, window}, or what it
@@ -188,17 +197,22 @@ def wrap($room; $most; $words; $style; $to):
     (.[-1] | width) as $have | ($w | width) as $need
     | if $have > 0 and $have + 1 + $need > $room then . + [$w] elif $have > 0 then .[-1] += [{s: " ", style: $style, to: $to}] + $w else .[-1] += $w end)
   # One word that is wider than the window is cut, and so is what comes after the last line.
-  | map(if width > $room then [{s: ([.[].s] | add | cut($room - 1)), style: $style, to: $to}] else . end)
-  | if length > $most then .[:$most] | .[-1] |= (([.[].s] | add) as $s | [{s: (if ($s | cols) + 1 >= $room then $s[:$room - 3] else $s end + "…"), style: $style, to: $to}]) else . end;
+  | map(if width > $room then [{s: ([.[].s] | add | fit($room - 1)), style: $style, to: $to}] else . end)
+  | if length > $most then .[:$most] | .[-1] |= (([.[].s] | add) as $s | [{s: (if ($s | cols) + 1 >= $room then ($s | take($room - 3)) else $s end + "…"), style: $style, to: $to}]) else . end;
 # The name of a pull request in a text, as its link is kept under: "#5", or "shop#5" when there are two of that number.
 def refs: [match("[A-Za-z0-9_.-]*#[0-9]+"; "g") | .string];
 def linked($links): $links[.] // $links["#" + (split("#") | last)];
 def words($links; $urls; $style; $to):
-  [split(" ")[] | . as $w | (refs | first) as $n | (if $n then $n | linked($links) else null end) as $u
-    | if $u == null then [{s: $w, style: $style, to: $to}]
-      else ($w | split($n)) as $around | {a: $around[0], z: ($around[1:] | join($n))} as $m | ($urls | index($u)) as $i
-        | [(if $i then {s: "[\($i + 1)] ", style: "2", to: {url: $u}} else empty end), (if $m.a != "" then {s: $m.a, style: $style, to: $to} else empty end),
-           {s: $n, style: "4", to: {url: $u}}, (if $m.z != "" then {s: $m.z, style: $style, to: $to} else empty end)] end];
+  def plain: if . == "" then [] else [{s: ., style: $style, to: $to}] end;
+  # A word can name several, as "#5/#6". Its first key goes before the whole word, as in "[1] (#5)".
+  [split(" ")[] | . as $w | reduce refs[] as $n ({rest: $w, out: []};
+      (.rest | split($n)) as $around | ($n | linked($links)) as $u
+      | (if $u then ($urls | index($u)) else null end) as $i
+      | (if $i then [{s: "[\($i + 1)] ", style: "2", to: {url: $u}}] else [] end) as $key
+      | .out += (if .out == [] then $key + ($around[0] | plain) else ($around[0] | plain) + $key end)
+          + (if $u then [{s: $n, style: "4", to: {url: $u}}] else ($n | plain) end)
+      | .rest = ($around[1:] | join($n)))
+    | .out + (.rest | plain)];
 
 # The table, from all sandboxes, for a window of <columns> by <rows>: {text, urls, hits}. "urls" are what the keys 1 to 9
 # open, and "hits" where a click goes: {row, from, to, url}, with an "act" for a button, or
@@ -236,7 +250,7 @@ def board($now; $columns; $rows; $told):
       | ($told[$x.name] // null | if . == null then [] else (($now - .at) / 60 | floor) as $m
           | ("↳ manager: " + (.text | gsub("\\s+"; " ") | cut(120))) as $t
           | (if $m < 1 then ", just now" elif $m < 120 then ", \($m) min ago" else ", \($m / 60 | floor) h ago" end) as $ago
-          | [[{s: ("   " + ($t | cut($room - 3 - ($ago | length))) + $ago), style: "2", to: null}]] end) as $said
+          | [[{s: ("   " + ($t | fit($room - 3 - ($ago | length))) + $ago), style: "2", to: null}]] end) as $said
       | ($tabs + $said) as $lines
       | if $wide then [$lines | to_entries[] | [{s: blank($edge + 2), style: "0", to: null}]
             + (if .key == 0 then [$name, {s: blank($left - ($name.s | cols)), style: "0", to: null}] else [{s: blank($left), style: "0", to: null}] end) + .value]

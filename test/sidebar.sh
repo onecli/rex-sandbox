@@ -185,6 +185,14 @@ sed 's/"c1"/"c2"/' "$T/prs" >"$T/x" && mv "$T/x" "$T/prs"
 as 'cmd_stages --round'
 has "a push after it was sent" '⛵ web [✅ #5 ready (guy pushed)]'
 echo "ok (sent to review: it waits at once, and an undo or a push takes it back)"
+as 'cmd_sent 5'
+cp "$T/prs" "$T/green"
+sed 's/SUCCESS/FAILURE/' "$T/green" >"$T/prs"
+as 'cmd_stages --round'
+cp "$T/green" "$T/prs"
+as 'cmd_stages --round'
+has "sent, then CI failed, and passed on the same commit" '⛵ web [✅ #5 ready (guy pushed)]'
+echo "ok (a note that CI ended does not come back)"
 
 change '(.sessions[] | select(.label == "Sandboxes")) |= (.windows = [] | .blocks = [])'
 as 'cmd_stages --round'
