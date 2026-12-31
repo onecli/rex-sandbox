@@ -104,6 +104,12 @@ jcode_begin() {
   done
 }
 
+# This terminal is on your computer, and the sandbox has a desktop with a clipboard of its own, where a copy would
+# stay. SSH_TTY is how a program knows, and then sends what you copy to the terminal. jcode also draws less often
+# then (12 times a second), which JCODE_PERF_TIER sets back to 30. (Later tabs: remember.sh hook.)
+if [ -z "${SSH_TTY:-}" ] && t=$(tty); then export SSH_TTY=$t; fi
+export JCODE_PERF_TIER="${JCODE_PERF_TIER:-reduced}"
+
 case "$agent" in
   claude)
     # Claude Code asks once whether you trust a folder. Yes for a repository you named in REPOS.
@@ -115,6 +121,9 @@ case "$agent" in
     claude ${task:+-- "$task"}
     ;;
   jcode)
+    # Rex shows images, but jcode does not know that and draws blocks. With this it asks the terminal. Your own
+    # value stays. (A tab opened later gets it from the login shell: remember.sh hook.)
+    export JCODE_MERMAID_PICKER_PROBE="${JCODE_MERMAID_PICKER_PROBE:-1}"
     helper=""
     if [ -n "${REX_BLOCK:-}" ]; then
       jcode_begin >/dev/null 2>&1 &

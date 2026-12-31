@@ -95,6 +95,8 @@ for a in claude jcode; do
   cat >"$tmp/bin/$a" <<'EOF'
 #!/bin/sh
 { basename "$0"; pwd; git branch --show-current; for x; do printf '<%s>\n' "$x"; done; } >"$HOME/agent"
+echo "${JCODE_MERMAID_PICKER_PROBE:-}" >"$HOME/images"
+echo "${SSH_TTY:-} ${JCODE_PERF_TIER:-}" >"$HOME/remote"
 [ "$(basename "$0")" = claude ] || { i=0; while [ ! -e "$HOME/typed" ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i + 1)); done; }
 EOF
 done
@@ -114,6 +116,7 @@ case "$1 $2" in
 esac
 EOF
 # project.sh ends in a login shell. Here that is a note that it came to it, and where.
+printf '#!/bin/sh\necho /dev/pts/7\n' >"$tmp/bin/tty"
 cat >"$tmp/bin/bash" <<'EOF'
 #!/bin/sh
 pwd >"$HOME/shell"
@@ -127,7 +130,9 @@ inside() {
   mkdir -p "$home/$c"
   home=$(cd "$home" && pwd -P)
   printf '%s\n' "$2" >"$home/$c/project.json"
-  env HOME="$home" PATH="$tmp/bin:$PATH" REX_BLOCK=block:1 GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_COUNT=1 \
+  # Without what the terminal this test runs in has: over ssh that is an SSH_TTY of its own.
+  env -u SSH_TTY -u JCODE_PERF_TIER -u JCODE_MERMAID_PICKER_PROBE \
+    HOME="$home" PATH="$tmp/bin:$PATH" REX_BLOCK=block:1 GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_COUNT=1 \
     GIT_CONFIG_KEY_0="url.file://$tmp/remote/.insteadOf" GIT_CONFIG_VALUE_0=https://github.com/ \
     "$real_bash" "$here/sandbox/project.sh" >"$home/out" 2>&1 </dev/null || fail "$1" "$(cat "$home/out")"
 }
@@ -158,6 +163,8 @@ inside jcode "$(json acme/web jcode "$task" true)"
 is "jcode is asked in the project" "$(sed -n 2,3p "$home/agent")" "$home/web
 fix"
 is "jcode is given the task, as a paste" "$(cat "$home/typed")" "$(printf '\033[200~%s\033[201~' "$task")"
+is "jcode is told to ask the terminal for images" "$(cat "$home/images")" 1
+is "and that its terminal is on another computer, for what you copy" "$(cat "$home/remote")" "/dev/pts/7 reduced"
 
 inside missing "$(json acme/gone claude 'do it' true)"
 [ ! -e "$home/agent" ] || fail "a failed clone" "the agent was started"
