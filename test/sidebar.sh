@@ -193,6 +193,9 @@ cp "$T/green" "$T/prs"
 as 'cmd_stages --round'
 has "sent, then CI failed, and passed on the same commit" '⛵ web [✅ #5 ready (guy pushed)]'
 echo "ok (a note that CI ended does not come back)"
+as 'echo {} >"$ST/sent.json"; : >"$ST/lock"; (sleep 3; echo "{\"u\":{\"head\":\"x\"}}" >"$ST/sent.json"; rm -f "$ST/lock") & cmd_sent 5; wait; jq -r "keys | join(\" \")" "$ST/sent.json"'
+case "$(tail -1 "$T/out")" in *"pull/5 u") echo "ok (a note waits for who has the notes now, and loses none of theirs)" ;; *) fail "two at the notes" "$(cat "$T/out" "$T/err")" "both" ;; esac
+as 'cmd_sent 5 --undo'
 
 change '(.sessions[] | select(.label == "Sandboxes")) |= (.windows = [] | .blocks = [])'
 as 'cmd_stages --round'

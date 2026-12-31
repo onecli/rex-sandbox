@@ -460,16 +460,19 @@ cmd_sent() {
   [ "$n" != 0 ] || die "no open pull request $what is on the board"
   [ "$n" = 1 ] || die "several are named #$what, give its address: $(jq -r 'map(.url) | join(" ")' <<<"$got")"
   jq -e '.[0].head' <<<"$got" >/dev/null || die "#$what was not looked at yet, try again in a minute"
+  # One at a time with the rounds and with another button, for each writes the notes again as it read them. And a round
+  # that is under way read the old ones, so the one below comes after it.
+  for i in $(seq 1 60); do
+    ! stage_lock || break
+    [ "$i" -lt 60 ] || die "the board is busy, try again in a moment"
+    sleep 1
+  done
   { cat "$ST/sent.json" 2>/dev/null || echo '{}'; } | jq -c --argjson p "$got" --arg undo "$undo" --argjson now "$(date +%s)" \
     '$p[0] as $p | if $undo != "" then del(.[$p.url]) else .[$p.url] = {head: $p.head, at: $now} end' | put_file "$ST/sent.json" || die "it could not be noted"
   if [ -n "$undo" ]; then echo "#$(jq -r '.[0].number' <<<"$got") is not sent to review any more"
   else echo "#$(jq -r '.[0].number' <<<"$got") is sent to review, until it is answered or pushed to"; fi
-  # Shown at once. A round that is under way read the old note, so this one comes after it.
-  [ -e "$ST/on" ] || return 0
-  for i in $(seq 1 30); do
-    if stage_lock; then stage_round; return 0; fi
-    sleep 1
-  done
+  # Shown at once.
+  [ ! -e "$ST/on" ] || stage_round
 }
 
 cmd_stages() {

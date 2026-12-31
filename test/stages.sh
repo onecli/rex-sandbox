@@ -151,6 +151,12 @@ is "two pull requests in one word: each has its key and its link" \
   'see|[1] |(|#5=u5|/|[2] |#6=u6|)?'
 is "a long word of wide letters fits its window, by columns" \
   '([range(60)] | map("\u6f22") | join("")) as $t | ([$t | words({}; []; "0"; null)[]] | wrap(20; 2; .; "0"; null)) | map(width) | tostring' '[19]'
+is "a line that is cut keeps the links of what is left of it" \
+  '{"#5": "u5"} as $l | wrap(20; 1; ("see #5 and then some more words" | words($l; ["u5"]; "0"; null)); "0"; null) | [.[0][] | select(.to.url and .style == "4") | .s] + [.[0] | width <= 20] | tostring' '["#5",true]'
+is "a button of a long repository name fits a phone" \
+  "[P(5; \"/h\") | .head = \"c1\" | .tag = \"a-very-long-name-of-a-repository-indeed#5\"] | [B([T(\"a\"; \"/h\")]; [A(\"a\"; \"ok\"; false; null)]; .) | box | .tabs[0].acts[0].pr = \"a-very-long-name-of-a-repository-indeed#5\" | .since = 0] | board(0; 40; 40) | .text | $plain | split(\"\\n\") | map(select(contains(\"Sent to review\")) | cols <= 40) | tostring" '[true]'
+is "what the manager wrote cannot steer the terminal either" \
+  "[$under | box | .since = 0] | board(200; 120; 40; {x: {at: 20, text: \"Go \u001b[2J\u0007on\"}}) | .text | split(\"\\n\") | map(select(contains(\"manager\")))[0] | contains(\"\u001b[2J\") | tostring" 'false'
 is "a low window: no air, then what fits" "[range(9) as \$i | $under | box | .since = 0] | [board(0; 120; 40, 24, 10) | .text | split(\"\\n\") | length] | tostring" '[30,20,7]'
 is "a click on the name and on a pull request" \
   "[$under | box | .since = 0 | .session = \"s\"] | board(0; 120; 40).hits | [(.[] | select(.row == 4 and .from == 5) | \"\\(.session) \\(.window)\"), (.[] | select(.row == 5) | .url)] | unique | join(\" \")" 's w1 u5 u6'

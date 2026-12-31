@@ -191,14 +191,18 @@ def blank($n): if $n > 0 then " " * $n else "" end;
 # A line is a list of pieces, {s, style, to}: "to" is where a click on it goes, {url} or {session, window}, or what it
 # does, {act, url}.
 def width: [.[].s | cols] | add // 0;
+# The pieces of a line that fit in <n> columns, each with where its click goes.
+def taken($n): reduce .[] as $p ({w: 0, out: [], full: false};
+    if .full then . else .w as $w | ($p.s | take($n - $w)) as $s | .full = ($s != $p.s) | .w += ($s | cols)
+        | (if $s != "" then .out += [$p + {s: $s}] else . end) end) | .out;
 # The words of a text in lines of <width> columns, <most> lines at most. A pull request's number is a piece of its own.
 def wrap($room; $most; $words; $style; $to):
   reduce ($words[]) as $w ([[]];
     (.[-1] | width) as $have | ($w | width) as $need
     | if $have > 0 and $have + 1 + $need > $room then . + [$w] elif $have > 0 then .[-1] += [{s: " ", style: $style, to: $to}] + $w else .[-1] += $w end)
   # One word that is wider than the window is cut, and so is what comes after the last line.
-  | map(if width > $room then [{s: ([.[].s] | add | fit($room - 1)), style: $style, to: $to}] else . end)
-  | if length > $most then .[:$most] | .[-1] |= (([.[].s] | add) as $s | [{s: (if ($s | cols) + 1 >= $room then ($s | take($room - 3)) else $s end + "…"), style: $style, to: $to}]) else . end;
+  | map(if width > $room then taken($room - 2) + [{s: "…", style: $style, to: $to}] else . end)
+  | if length > $most then .[:$most] | .[-1] |= ((if width + 1 >= $room then taken($room - 3) else . end) + [{s: "…", style: $style, to: $to}]) else . end;
 # The name of a pull request in a text, as its link is kept under: "#5", or "shop#5" when there are two of that number.
 def refs: [match("[A-Za-z0-9_.-]*#[0-9]+"; "g") | .string];
 def linked($links): $links[.] // $links["#" + (split("#") | last)];
@@ -241,14 +245,14 @@ def board($now; $columns; $rows; $told):
       | (wrap($room - 3; (if $wide then 2 else 4 end); $w; "0"; $to) | to_entries | map((if .key == 0 then [{s: $mark, style: "0", to: $to}, {s: blank(3 - ($mark | cols)), style: "0", to: null}] else [{s: "   ", style: "0", to: null}] end) + .value) | .[]),
         ((.under // "") | if . == "" then empty elif $wide then . else split("  ")[] end
           | words($x.links; $urls; "2"; null) as $w | wrap($room - 3; 2; $w; "2"; null) | map([{s: "   ", style: "0", to: null}] + .) | .[]),
-        ((.acts // [])[] | {act, url} as $do | [{s: "   ", style: "0", to: null}]
-          + (if .act == "sent" then [{s: " Sent to review ", style: "7", to: $do}, {s: " \(.pr)", style: "2", to: null}]
-             else [{s: "Undo", style: "2;4", to: $do}, {s: " sent \(.pr)", style: "2", to: null}] end));
+        ((.acts // [])[] | {act, url} as $do | (.pr | fit([$room - 20, 4] | max)) as $pr | [{s: "   ", style: "0", to: null}]
+          + (if .act == "sent" then [{s: " Sent to review ", style: "7", to: $do}, {s: " \($pr)", style: "2", to: null}]
+             else [{s: "Undo", style: "2;4", to: $do}, {s: " sent \($pr)", style: "2", to: null}] end));
     def one:
       . as $x | {s: ("⛵ " + ($x.name | cut($left - 4))), style: (if $x.session then "1;4" else "1" end), to: (if $x.session then {session: $x.session, window: $x.tabs[0].window} else null end)} as $name
       | [.tabs | to_entries[] | .key as $k | .value | said($x; $k == 0)] as $tabs
       | ($told[$x.name] // null | if . == null then [] else (($now - .at) / 60 | floor) as $m
-          | ("↳ manager: " + (.text | gsub("\\s+"; " ") | cut(120))) as $t
+          | ("↳ manager: " + (.text | gsub("\\s+"; " ") | clean | cut(120))) as $t
           | (if $m < 1 then ", just now" elif $m < 120 then ", \($m) min ago" else ", \($m / 60 | floor) h ago" end) as $ago
           | [[{s: ("   " + ($t | fit($room - 3 - ($ago | length))) + $ago), style: "2", to: null}]] end) as $said
       | ($tabs + $said) as $lines
