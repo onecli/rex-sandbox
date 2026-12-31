@@ -141,8 +141,12 @@ manager_round_do() {
 
 # Which conversation the agent is in. jcode writes that down for each of its windows, by the number of the process.
 manager_note() { # pid
-  local id
-  [ -n "$1" ] && id=$(cat "${JCODE_HOME:-$HOME/.jcode}/client_sessions/$1" 2>/dev/null) || return 0
+  local id="" p
+  [ -n "$1" ] || return 0
+  # (On a Mac a terminal's program runs under "login", and that is what Rex says is in front. The agent is its child.)
+  for p in "$1" $(pgrep -P "$1" 2>/dev/null); do
+    id=$(cat "${JCODE_HOME:-$HOME/.jcode}/client_sessions/$p" 2>/dev/null) && break
+  done
   [[ $id =~ ^session_[A-Za-z0-9_-]+$ ]] || return 0
   [ "$id" = "$(cat "$MG/session" 2>/dev/null)" ] || printf '%s\n' "$id" | put_file "$MG/session"
 }

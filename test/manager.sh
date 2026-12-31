@@ -64,7 +64,12 @@ cat >"$T/bin/ps" <<'EOF'
 for p; do :; done
 grep "^$p " "$T/ps" 2>/dev/null | cut -d' ' -f2- | grep .
 EOF
-chmod +x "$T/bin/rex" "$T/bin/ps"
+# Whose child is whose, a line each: "<parent> <child>".
+cat >"$T/bin/pgrep" <<'EOF'
+#!/bin/sh
+grep "^$2 " "$T/children" 2>/dev/null | cut -d' ' -f2 | grep .
+EOF
+chmod +x "$T/bin/rex" "$T/bin/ps" "$T/bin/pgrep"
 
 # as <bash>: runs it in rex-sandbox as it is read.
 as() {
@@ -245,6 +250,11 @@ as 'REX_SANDBOX_MANAGER_AGENT="/x/claude --verbose"; manager_resume'
 is "Claude Code goes on with the last one of the folder" "$(cat "$T/out")" "--continue"
 as 'manager_round'
 is "a conversation that is not known: a new agent, which is told all" "$(calls | grep -c 'manager --agent') $(ls "$M/sum" "$M/seen.json" 2>/dev/null)" "1 "
+echo '31 /usr/bin/login -flp me' >>"$T/ps"
+echo '31 11' >"$T/children"
+pids '{"agent": 31, "view": 12}'
+as 'manager_round'
+is "the agent under a Mac's login is remembered too" "$(calls | grep -c 'manager --agent') $(cat "$M/session")" "0 session_owl_1"
 pids '{"agent": 99, "view": 12}'
 rm -f "$M/lock"
 as 'manager_round'
