@@ -295,7 +295,7 @@ A small watcher runs inside each sandbox. It looks every 20 seconds.
 
 - **Busy.** A terminal had input or output in the last 20 seconds, an agent is at work, or the programs in your Rex
   session used more than 5% of a CPU. The sandbox stays on.
-- **Idle for 15 minutes.** The sandbox stops. Your files, your Rex session and the vault session are kept.
+- **Idle for 15 minutes.** The sandbox stops. Your files and your Rex session are kept, and the vault session for half an hour.
   Typing, output and a busy CPU count as work, in any of its terminals. An agent that waits for you, or a shell that is
   only open, does not. jcode is judged by its own records and not by its screen, which it redraws every few seconds
   whether it works or waits. It is at work while a turn runs (the model answers, or a tool runs), while it waits for a
@@ -357,10 +357,23 @@ Clicking a tab of a sleeping sandbox does not wake it. In our tests
 the tab was back and took typing 2.4 seconds after the wake started, with a program in it still counting.
 `wake` also opens a new tab in the session when you closed its last one.
 
-`wake` also mends the vault access. A vault session can end from the OneCLI side: you end it in your
+`wake` also mends the vault access. A vault session can end from the OneCLI side: it runs out, you end it in your
 account, or the key that started it is revoked or runs out. The session's shells then lose the web
 altogether, because their traffic goes through the vault. `rex-sandbox wake api-fix` (or **Open**) notices
-and gives the sandbox a new vault session, in about 3 seconds.
+and gives the sandbox a new vault session, in about 3 seconds. A new shell has it at once. A program that ran on has
+the old one, so start it again.
+
+**A vault session ends by itself**, so a sandbox that you forgot has no access to your services:
+
+| The sandbox | Its vault session |
+|---|---|
+| awake | ends in 8 hours (`VAULT_HOURS`). Your computer moves that on while the sandbox is awake, so a job can take longer |
+| asleep | ends in half an hour. A wake within it goes on with the same one, a later wake starts a new one |
+| closed, or deleted | ended with it |
+
+Only your computer can move the end, not the sandbox. When your computer is off or asleep for longer than `VAULT_HOURS`
+while an agent works, the agent loses the web. Set more hours for such a job. The same holds when the session's tab does
+not live on your computer's Rex (Rex before 1.1, or `TABS=sandbox`): nothing moves the end there but a `wake`.
 
 If the watcher itself dies, Boat stops the sandbox 30 minutes later. While you work the watcher keeps
 pushing that timer forward.
@@ -395,6 +408,7 @@ require("rex_sandbox").setup{
 | `services` | `--services` | `SERVICES` | `all` |
 | `idle_minutes` | `--idle` | `IDLE_MINUTES` | `15` |
 | | | `CLOSE_MINUTES` | `10` |
+| | | `VAULT_HOURS` | `8`: how long a vault session lives when your computer does not move its end (1 to 2160) |
 | `size` | `--size` | `SIZE` | `small` |
 | `image` | `--image` | `IMAGE` | a plain sandbox |
 | `custom` | `--custom` | `CUSTOM` | `~/.config/rex-sandbox/custom.sh` when it exists |

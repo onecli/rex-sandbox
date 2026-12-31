@@ -43,7 +43,7 @@ mkdir -p "$STATE/sessions" "$STATE/ssh.d" "$STATE/known_hosts.d"
 if [ -f "$STATE/config" ]; then
   while IFS='=' read -r k v; do
     case "$k" in
-      VAULT | SERVICES | SIZE | IDLE_MINUTES | CLOSE_MINUTES | IMAGE | CUSTOM | ONECLI | REX | KIND | PROVIDER | BOAT_ENVIRONMENT | TABS | LOADER | ICON | REPOS | AGENT)
+      VAULT | SERVICES | SIZE | IDLE_MINUTES | CLOSE_MINUTES | VAULT_HOURS | IMAGE | CUSTOM | ONECLI | REX | KIND | PROVIDER | BOAT_ENVIRONMENT | TABS | LOADER | ICON | REPOS | AGENT)
         # An empty ICON means no mark, so REX_SANDBOX_ICON= wins over the file as any set variable does.
         [ "$k" = ICON ] && [ -n "${REX_SANDBOX_ICON+set}" ] && continue
         eval "cur=\${REX_SANDBOX_$k:-}"
@@ -57,6 +57,12 @@ VAULT=${REX_SANDBOX_VAULT:-}
 SERVICES=${REX_SANDBOX_SERVICES:-all}
 IDLE_MINUTES=${REX_SANDBOX_IDLE_MINUTES:-15}
 CLOSE_MINUTES=${REX_SANDBOX_CLOSE_MINUTES:-10}
+# How long a vault session lives when nobody extends it (keep_vault_sessions does, while its sandbox is awake).
+VAULT_HOURS=${REX_SANDBOX_VAULT_HOURS:-8}
+if ! printf '%s' "$VAULT_HOURS" | grep -Eq '^[1-9][0-9]{0,3}$' || [ "$VAULT_HOURS" -gt 2160 ]; then
+  echo "rex-sandbox: VAULT_HOURS is a whole number of hours from 1 to 2160, not $VAULT_HOURS" >&2
+  exit 2
+fi
 CUSTOM=${REX_SANDBOX_CUSTOM:-}
 [ -z "$CUSTOM" ] && [ -f "$STATE/custom.sh" ] && CUSTOM=$STATE/custom.sh
 ONECLI=${REX_SANDBOX_ONECLI:-onecli}
@@ -308,10 +314,54 @@ start_vault_session() { # name dir
     if [ -n "$VAULT" ]; then set -- "$1" "$2" --vault "$VAULT"; fi
     name=$1 dir=$2
     shift 2
-    "$ONECLI" sessions create "$@" --services "$SERVICES" --no-expiry --name "rex-sandbox-$name" \
+    "$ONECLI" sessions create "$@" --services "$SERVICES" --for "${VAULT_HOURS}h" --name "rex-sandbox-$name" \
       --provider "$PROVIDER" --kind "$KIND" >"$dir/session.json" 2>"$dir/onecli.err"
   ) &
   VS_PID=$!
+}
+
+# A vault session ends by itself, so that what is forgotten has no access for ever:
+#   its sandbox is awake    it ends VAULT_HOURS from now, and is moved on when half of that is left
+#   its sandbox sleeps      it ends in ASLEEP_MINUTES. Longer than a sandbox keeps its running programs, which hold
+#                           the session's token. A later wake finds it over and starts a new one (cmd_wake)
+# Only this computer can do it: a session cannot extend itself. The tabs helper runs a round every minute, and a wake
+# asks for one. What was asked last is in sessions/<name>.until: "<session> <awake|asleep|over> <when it ends>".
+ASLEEP_MINUTES=30
+keep_vault_sessions() {
+  local states f name id sid state now had mode until ends long note
+  command -v "$ONECLI" >/dev/null 2>&1 || return 0
+  states=$(provider_states)
+  now=$(date +%s)
+  for f in "$STATE"/sessions/*.json; do
+    [ -f "$f" ] || continue
+    name=$(jq -r '.name // empty' "$f") id=$(jq -r '.id // empty' "$f") sid=$(jq -r '.onecli_session // empty' "$f")
+    [ -n "$name" ] && [ -n "$id" ] && [ -n "$sid" ] || continue
+    state=$(printf '%s\n' "$states" | awk -v i="$id" '$1 == i { print $2; exit }')
+    note=$STATE/sessions/$name.until had="" mode="" until=0
+    [ ! -f "$note" ] || read -r had mode until <"$note"
+    [ "$had" = "$sid" ] || { mode="" until=0; }
+    [ "$mode" != over ] || continue
+    case "$state" in
+      awake)
+        [ "$mode" != awake ] || [ $((${until:-0} - now)) -lt $((VAULT_HOURS * 1800)) ] || continue
+        long=${VAULT_HOURS}h ends=$((now + VAULT_HOURS * 3600))
+        ;;
+      asleep)
+        [ "$mode" != asleep ] || continue
+        long=${ASLEEP_MINUTES}m ends=$((now + ASLEEP_MINUTES * 60))
+        ;;
+      # On its way to one of these: the next round. So is every one when the provider does not answer.
+      *) continue ;;
+    esac
+    "$ONECLI" sessions extend "$sid" --for "$long" --json >/dev/null 2>&1
+    # 4: it is over, 3: it is not there. Anything else (OneCLI cannot be reached) is tried again in the next round.
+    case $? in
+      0) had="$sid $state $ends" ;;
+      3 | 4) had="$sid over 0" ;;
+      *) continue ;;
+    esac
+    echo "$had" >"$note.new" && mv "$note.new" "$note"
+  done
 }
 
 # Give the sandbox the session that start_vault_session asked for. The token goes in encrypted with the
@@ -1112,6 +1162,9 @@ EOF
     "$SELF" tabs --start
   fi
   WAKE_NAME=""
+  # Its vault session was cut short when it fell asleep. (The note goes, so that this round asks.)
+  rm -f "$STATE/sessions/$name.until"
+  detached "$SELF" vault --round </dev/null >/dev/null 2>&1 &
   # In a session of its own: a tab that ran this may close now.
   detached "$SELF" refresh "$name" </dev/null >/dev/null 2>&1 &
   if [ -n "$JSON" ]; then
@@ -1120,7 +1173,10 @@ EOF
       '{name: $name, id: $id, was: $was, state: "awake", host: $host, new_vault_session: $renewed, ms: $ms}
         + (if $rsid != "" then {session_id: $rsid} else {} end)'
   else
-    if [ "$renewed" = true ]; then echo "$name is awake (was $was), with a new vault session"; else echo "$name is awake (was $was)"; fi
+    if [ "$renewed" = true ]; then
+      echo "$name is awake (was $was), with a new vault session"
+      echo "A program that still runs there has the old one and cannot reach the web: start it again"
+    else echo "$name is awake (was $was)"; fi
   fi
 }
 
@@ -1181,7 +1237,7 @@ cmd_delete() {
   why=$(provider_delete "$id") || say "the sandbox $id could not be deleted (${why:-the provider refused}). Check your provider"
   use_rex && rex_forget_tabs "$name"
   use_rex && "$REX" hosts remove "$name" >/dev/null 2>&1
-  rm -f "$(session_file "$name")" "$STATE/sessions/$name.refused" "$STATE/sessions/$name.waking" "$STATE/sessions/$name".*.asleep "$STATE/sessions/$name".*.programs "$STATE/sessions/$name.project" "$STATE/ssh.d/$name.conf" "$STATE/known_hosts.d/$name"
+  rm -f "$(session_file "$name")" "$STATE/sessions/$name.refused" "$STATE/sessions/$name.waking" "$STATE/sessions/$name.until" "$STATE/sessions/$name".*.asleep "$STATE/sessions/$name".*.programs "$STATE/sessions/$name.project" "$STATE/ssh.d/$name.conf" "$STATE/known_hosts.d/$name"
   echo "$name is deleted"
 }
 
@@ -1539,6 +1595,7 @@ case "$cmd" in
   connect) cmd_connect "$@" ;;
   state) have_session "${1:-}" && provider_info "$(field "$1" id)" | cut -d' ' -f1 ;;
   tabs) cmd_tabs "$@" ;;
+  vault) [ "${1:-}" = --round ] || die "usage: rex-sandbox vault --round"; keep_vault_sessions ;;
   stages)
     # shellcheck source=stages.sh
     . "$ROOT/bin/stages.sh"

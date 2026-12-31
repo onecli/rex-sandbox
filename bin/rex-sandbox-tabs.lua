@@ -373,6 +373,18 @@ rex.every(20, function()
   end
 end)
 
+-- The end of each sandbox's vault session: moved on while it is awake, near once it sleeps (rex-sandbox vault).
+local keeping = false
+rex.every(60, function()
+  if keeping then return end
+  keeping = true
+  local ok, r = pcall(rex.exec, { SELF, "vault", "--round" }, { env = ENV, timeout = 50 })
+  keeping = false
+  if not ok or not r or not r.ok then
+    rex.log("warn", "rex-sandbox: a look at the vault sessions failed: " .. tostring(ok and r and r.stderr or r))
+  end
+end)
+
 -- No sandbox's session on this server at two looks in a row, a minute apart: stop. The server's sessions may
 -- still be coming back when this starts, so the first look is a minute in.
 local empty = 0
