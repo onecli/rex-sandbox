@@ -60,7 +60,8 @@ stage_pulls() { # name me repos.json
       if got=$(gh pr view "$number" -R "$repo" --json "$STAGE_FIELDS" 2>/dev/null) && [ -n "$got" ]; then
         got=$(jq -c --arg me "$me" --arg r "$repo" --arg b "#$number" --arg d "$dir" "$(rules) [.] | pulls(\$me; \$r; \$b; \$d)" <<<"$got")
       else
-        got=$(jq -c --arg r "$repo" --arg b "#$number" '[.[] | select(.of == [$r, $b])]' <<<"$known")
+        # (By its number: it can have been found by a branch before.)
+        got=$(jq -c --arg r "$repo" --argjson n "$number" '[.[] | select(.number == $n and .of[0] == $r)]' <<<"$known")
       fi
       all=$(printf '%s\n%s\n' "${all:-[]}" "${got:-[]}" | jq -cs 'add | unique_by(.url) | sort_by(-.number)')
     fi

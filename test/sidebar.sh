@@ -179,6 +179,10 @@ echo '{"number": 20, "url": "https://github.com/o/r/pull/20", "state": "OPEN", "
 as 'stage_pulls pr-20-x me "$(cat "$T/web.seen")" | tee "$ST/pr-20-x.prs"; touch "$T/no-github"; stage_pulls pr-20-x me "$(cat "$T/web.seen")"'
 rm -f "$T/no-github"
 [ "$(jq -r 'map("\(.number) \(.conflict)") | join(",")' "$T/out" | tr '\n' '/')" = "20 true,5 null/20 true,5 null/" ] || fail "the pull request a sandbox is named after" "$(cat "$T/out" "$T/err")" "20 and 5, twice"
+touch "$T/no-github"
+as 'jq -c "map(.of[1] = \"work-20\")" "$ST/pr-20-x.prs" >"$T/x" && mv "$T/x" "$ST/pr-20-x.prs"; stage_pulls pr-20-x me "{\"repos\": [[\"o/r\", \"main\", \"/m\"]]}"'
+rm -f "$T/no-github"
+[ "$(jq -r 'map(.number) | join(",")' "$T/out")" = 20 ] || fail "found by a branch before, and GitHub does not answer" "$(cat "$T/out" "$T/err")" 20
 as 'rm -f "$ST/pr-20-x.prs"'
 echo "ok (the pull request a sandbox is named after, also when GitHub does not answer)"
 as 'cmd_sent 7'

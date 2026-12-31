@@ -153,6 +153,11 @@ is "CI that ran and is green, under the same question, is no news" "$(cat "$M/ou
 board '[box("api"; "sa"; [tab("window:aaaa"; "needs"; "❓ Go on?") | .under = "#5 CI is red"])]'
 as 'manager_round'
 has "CI that turned red under it is" "$(cat "$M/outbox")" "[Board] api: ❓ Go on? · #5 CI is red"
+rm -f "$M/outbox"
+board '[box("api"; "sa"; [tab("window:aaaa"; "needs"; "❓ Go on?") | .under = "#5 has conflicts"])]'
+old "$M/woke"
+as 'manager_round'
+has "and so are conflicts" "$(cat "$M/outbox" 2>/dev/null)" "[Board] api: ❓ Go on? · #5 has conflicts"
 
 rm -f "$M/outbox"
 board '[box("api"; "sa"; [tab("window:aaaa"; "working"; "⏳ at work")])]'
