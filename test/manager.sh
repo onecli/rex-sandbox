@@ -234,7 +234,7 @@ is "restarted: each starts again in its own pane" "$(calls)" \
 is "and what the agent was told still stands" "$(cat "$M/sum")" "$sum"
 cat >"$T/bin/jcode" <<'EOF'
 #!/bin/sh
-echo "jcode $* in ${PWD##*/}"
+echo "jcode${*:+ $*} in ${PWD##*/}"
 EOF
 chmod +x "$T/bin/jcode"
 as 'REX_SANDBOX_MANAGER_AGENT=$T/bin/jcode; cmd_manager --agent'
