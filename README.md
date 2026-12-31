@@ -195,11 +195,15 @@ onecli status                        # the session this sandbox holds
 
 A small watcher runs inside each sandbox. It looks every 20 seconds.
 
-- **Busy.** A terminal had input or output in the last 40 seconds, or the programs in your Rex session used
-  more than 5% of a CPU. The sandbox stays on.
+- **Busy.** A terminal had input or output in the last 20 seconds, an agent is at work, or the programs in your Rex
+  session used more than 5% of a CPU. The sandbox stays on.
 - **Idle for 15 minutes.** The sandbox stops. Your files, your Rex session and the vault session are kept.
   Typing, output and a busy CPU count as work, in any of its terminals. An agent that waits for you, or a shell that is
-  only open, does not. Two more things keep it awake (`sandbox/activity.sh`):
+  only open, does not. jcode is judged by its own records and not by its screen, which it redraws every few seconds
+  whether it works or waits. It is at work while a turn runs (the model answers, or a tool runs), while it waits for a
+  job of its own that wakes it at the end, such as a watch on a build, and in the half hour before a wake it has set
+  itself. A turn and a job count for up to 30 minutes after the last sign of life. Two more things keep it awake
+  (`sandbox/activity.sh`):
   - **A command that says nothing**, such as tests that wait for a server: up to 30 minutes after its last output.
   - **Somebody who uses a demo's link** (`boat host <port> --localhost`): 10 minutes after each visit. A page left open
     that only asks for news in the background counts for half an hour.
