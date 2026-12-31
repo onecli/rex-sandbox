@@ -9,6 +9,7 @@
 #                        (While it is on, a tab of it that you closed is opened again, with a new agent in it.)
 #   manager              whether it is on, and what it told the agents last
 #   manager --round      (run after each round of the stages) tell it what is news
+#   manager --agent      (run in its tab after a restart) the agent, in the conversation that it had
 #   manager --show       (run in its tab) your instructions. e edits them
 #   tell [--queue] <name> [tab] <text>   type a message to the agent of a sandbox, and send it
 #   look <name> [tab]                    the last screen of that agent
@@ -16,6 +17,7 @@
 # The rules are in manager.jq, and what the manager is in manager-role.md. In $STATE/manager:
 #   instructions.md  yours                       on    it is on             tab     "<session> <agent's block> <viewer's block>"
 #   seen.json        what it was last told of    sum   of the instructions it last read
+#   session          the agent's conversation, when it is a jcode, to go on with after a restart
 #   woke             when it was last told       log.jsonl  every tell      outbox  what --dry would have sent
 MG=$STATE/manager
 MANAGER_EVERY=60
@@ -89,7 +91,7 @@ manager_round() {
   rm -f "$MG/lock"
 }
 manager_round_do() {
-  local seen news sum="" changed=false role="" msg now sid="" block="" view="" state
+  local seen news sum="" changed=false role="" msg now sid="" block="" view="" state pid
   [ -e "$MG/on" ] && [ -s "$ST/board.json" ] || return 0
   # Its tab was closed: it is opened again, as the board's is. The agent in it is a new one, so it is told what it is and
   # all that needs someone, but by the next round: one that only just started would lose what is typed to it.
@@ -100,7 +102,16 @@ manager_round_do() {
       manager_open
       return 0
     fi
-    manager_alive "$sid" "${view:-none}" || manager_open
+    # Its tab is there, but the computer was restarted and a shell is in it: the agent goes on where it was, and is told
+    # the news by the next round. One whose conversation is not known is a new one.
+    pid=$(pane_pid "$sid" "$block")
+    if pane_bare "$pid"; then
+      [ -n "$(manager_resume)" ] || rm -f "$MG/sum" "$MG/seen.json"
+      manager_open
+      return 0
+    fi
+    manager_note "$pid"
+    if ! manager_alive "$sid" "${view:-none}" || pane_bare "$(pane_pid "$sid" "$view")"; then manager_open; fi
   fi
   seen=$(cat "$MG/seen.json" 2>/dev/null)
   [ -n "$seen" ] || seen='{}'
@@ -128,6 +139,35 @@ manager_round_do() {
   : >"$MG/woke"
 }
 
+# Which conversation the agent is in. jcode writes that down for each of its windows, by the number of the process.
+manager_note() { # pid
+  local id
+  [ -n "$1" ] && id=$(cat "${JCODE_HOME:-$HOME/.jcode}/client_sessions/$1" 2>/dev/null) || return 0
+  [[ $id =~ ^session_[A-Za-z0-9_-]+$ ]] || return 0
+  [ "$id" = "$(cat "$MG/session" 2>/dev/null)" ] || printf '%s\n' "$id" | put_file "$MG/session"
+}
+# What the agent is started with to go on in its conversation. Nothing, when there is none or it is not known how.
+manager_resume() {
+  local agent=${REX_SANDBOX_MANAGER_AGENT:-jcode} id
+  agent=${agent%% *}
+  case "${agent##*/}" in
+    jcode) id=$(cat "$MG/session" 2>/dev/null) && [ -n "$id" ] && echo "--resume $id" ;;
+    # (The last one of its folder, which is the manager's own. It has one once it was told something.)
+    claude) [ ! -f "$MG/sum" ] || echo "--continue" ;;
+  esac
+}
+# In the shell that a restart left in its tab.
+manager_agent() {
+  local more
+  more=$(manager_resume)
+  # Tried once: when that conversation is gone the tab closes, and the next round opens one with a new agent.
+  rm -f "$MG/session"
+  cd "$MG" || return 1
+  export PATH="$ROOT/bin:$PATH" REX_SANDBOX_HOME="$STATE"
+  # shellcheck disable=SC2086 # the agent's command and its arguments, a word each
+  exec ${REX_SANDBOX_MANAGER_AGENT:-jcode} $more
+}
+
 # Its tab: your instructions in a pane above, the agent below, beside the board in the session Sandboxes. One that is open
 # somewhere else is moved there, and what runs in it goes on. The agent starts in the folder of its instructions, with this
 # rex-sandbox before any other and the settings folder of this one, so that "rex-sandbox tell" is the one that wrote its role.
@@ -150,7 +190,10 @@ manager_open() {
     block=$(jq -r '.block_ids[0] // empty' <<<"$got")
     [ -n "$block" ] || die "Rex opened no tab for the manager"
   fi
-  if [ -z "$view" ] || ! manager_alive "$sid" "$view"; then
+  if pane_bare "$(pane_pid "$sid" "$block")"; then pane_start "$sid" "$block" manager --agent; fi
+  if [ -n "$view" ] && manager_alive "$sid" "$view"; then
+    ! pane_bare "$(pane_pid "$sid" "$view")" || pane_start "$sid" "$view" manager --show
+  else
     view=$("$REX" --autostart=false split -s "$sid" -b "$block" --split=above --ratio 25 --focus=false --shell none --label Instructions --json \
       -- env "REX_SANDBOX_HOME=$STATE" "$SELF" manager --show 2>/dev/null | jq -r '.block_ids[0] // .block_id // empty')
   fi
@@ -193,6 +236,7 @@ cmd_manager() {
   case "${1:-}" in
     --round) manager_round ;;
     --show) manager_show ;;
+    --agent) manager_agent ;;
     on)
       [ -e "$ST/on" ] || die "the manager is told what the board sees. Turn that on first: rex-sandbox stages on"
       mkdir -p "$MG"

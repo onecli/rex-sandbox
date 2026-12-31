@@ -31,7 +31,13 @@ m=$3 a=${4:-"{}"}
 case "$m" in
   session.list) jq -c '{sessions: [.sessions[] | {session_id: .session_id, "label": .label}]}' "$J" ;;
   session.list_blocks) jq -c --argjson a "$a" '.sessions[] | select(.session_id == $a.session_id) | {blocks: .blocks}' "$J" ;;
-  block.method) jq -c --argjson a "$a" '.status[$a.block_id] // {records: []}' "$J" ;;
+  block.method)
+    b=$(printf '%s' "$a" | jq -r .block_id)
+    case "$(printf '%s' "$a" | jq -r .method)" in
+      process) jq -c --arg b "$b" '{foreground: {pid: (.pids[$b] // null)}}' "$J"; exit 0 ;;
+      input) said "type $b: $(printf '%s' "$a" | jq -r '[.args.parts[] | .key // .paste] | join(" | ")')"; exit 0 ;;
+    esac
+    jq -c --argjson a "$a" '.status[$a.block_id] // {records: []}' "$J" ;;
   session.create)
     said "create $(printf '%s' "$a" | jq -r .label)"
     jq --argjson a "$a" '.sessions += [{session_id: "sm", "label": $a.label, blocks: []}]' "$J" >"$J.new" && mv "$J.new" "$J"
@@ -52,11 +58,17 @@ case "$m" in
   *) echo "the pretend rex does not know: $m" >&2; exit 1 ;;
 esac
 EOF
-chmod +x "$T/bin/rex"
+# What runs as which process, a line each: "<pid> <command>".
+cat >"$T/bin/ps" <<'EOF'
+#!/bin/sh
+for p; do :; done
+grep "^$p " "$T/ps" 2>/dev/null | cut -d' ' -f2- | grep .
+EOF
+chmod +x "$T/bin/rex" "$T/bin/ps"
 
 # as <bash>: runs it in rex-sandbox as it is read.
 as() {
-  env HERE="$here" "PATH=$T/bin:$PATH" REX_SANDBOX_HOME="$T/state" REX_SANDBOX_REX="$T/bin/rex" bash -c '
+  env HERE="$here" "PATH=$T/bin:$PATH" JCODE_HOME="$T/jcode" REX_SANDBOX_HOME="$T/state" REX_SANDBOX_REX="$T/bin/rex" bash -c '
     . "$HERE/bin/rex-sandbox" || exit 1
     . "$HERE/bin/stages.sh" || exit 1
     . "$HERE/bin/manager.sh" || exit 1
@@ -201,6 +213,43 @@ jq '(.sessions[] | select(.session_id == "home") | .blocks) |= map(select(.block
 as 'cmd_manager on'
 is "a new one opens beside the board" "$(calls) $(cat "$M/tab")" "tab Manager: manager $here/bin $T/state jcode in manager,split above agent: /self manager --show, home agent view"
 calls >/dev/null
+
+# ---- after a restart of the computer: the tabs are there, with a shell in each
+mkdir -p "$T/jcode/client_sessions"
+pids() { jq --argjson p "$1" '.pids = $p' "$T/rex.json" >"$T/x" && mv "$T/x" "$T/rex.json"; }
+printf '%s\n' '11 jcode' '12 /bin/bash /self manager --show' '13 /bin/bash /self stages --board' '21 -zsh' '22 /bin/zsh' '23 -/bin/bash --login' >"$T/ps"
+echo session_owl_1 >"$T/jcode/client_sessions/11"
+pids '{"agent": 11, "view": 12, "table": 13}'
+as 'manager_round; stage_board_back home'
+calls >/dev/null
+is "the agent's conversation is remembered" "$(cat "$M/session")" "session_owl_1"
+as 'manager_round; stage_board_back home'
+is "all of it runs: nothing is started" "$(calls)" ""
+E="exec env 'REX_SANDBOX_HOME=$T/state' 'REX_SANDBOX_MANAGER_AGENT=jcode' '/self'"
+pids '{"agent": 21, "view": 22, "table": 23}'
+sum=$(cat "$M/sum")
+as 'manager_round; stage_board_back home'
+is "restarted: each starts again in its own pane" "$(calls)" \
+  "type agent: ctrl+u | $E manager --agent | enter,type view: ctrl+u | $E manager --show | enter,type table: ctrl+u | $E stages --board | enter,"
+is "and what the agent was told still stands" "$(cat "$M/sum")" "$sum"
+cat >"$T/bin/jcode" <<'EOF'
+#!/bin/sh
+echo "jcode $* in ${PWD##*/}"
+EOF
+chmod +x "$T/bin/jcode"
+as 'REX_SANDBOX_MANAGER_AGENT=$T/bin/jcode; cmd_manager --agent'
+is "the agent goes on in its conversation, in its folder" "$(cat "$T/out")" "jcode --resume session_owl_1 in manager"
+as 'REX_SANDBOX_MANAGER_AGENT=$T/bin/jcode; cmd_manager --agent'
+is "tried once: after that it is a new one" "$(cat "$T/out")" "jcode in manager"
+as 'REX_SANDBOX_MANAGER_AGENT="/x/claude --verbose"; manager_resume'
+is "Claude Code goes on with the last one of the folder" "$(cat "$T/out")" "--continue"
+as 'manager_round'
+is "a conversation that is not known: a new agent, which is told all" "$(calls | grep -c 'manager --agent') $(ls "$M/sum" "$M/seen.json" 2>/dev/null)" "1 "
+pids '{"agent": 99, "view": 12}'
+rm -f "$M/lock"
+as 'manager_round'
+is "no answer of what runs is no restart" "$(calls | grep -c 'manager --agent')" "0"
+pids '{}'
 
 # ---- tell and look
 board '[box("api"; "sa"; [tab("window:aaaa"; "needs"; "⚠️ #5 CI is red")]),

@@ -179,6 +179,7 @@ EOF
       # It is the first tab.
       [ -z "$win" ] || [ -z "$cur" ] || api session.move_window "$(jq -cn --arg s "$id" --arg w "$cur" --arg b "$win" '{session_id: $s, window_id: $w, before_window_id: $b}')" >/dev/null
     }
+    [ "$stage" != board ] || stage_board_back "$id"
   done
   for stage in $(jq -r '.heads | keys[]' <<<"$shown"); do
     case " $used " in *" $stage "*) continue ;; esac
@@ -218,9 +219,37 @@ EOF
 stage_tell() { # name tty state
   ssh -o BatchMode=yes -o ConnectTimeout=10 "$1.rex-sandbox" "timeout 2 printf '\\033]7501;state=$3\\033\\\\' >/dev/$2" </dev/null 2>/dev/null
 }
+# After a restart of the computer Rex puts a tab back with a new shell in it, and what ran there is gone.
+# The process in front in a terminal of this computer, by its number.
+pane_pid() { # session block
+  api block.method "$(jq -cn --arg s "$1" --arg b "$2" '{session_id: $s, block_id: $b, method: "process"}')" | jq -r '.foreground.pid // empty' 2>/dev/null
+}
+# Is that a shell that waits at its prompt? One that runs a script or a command has more in its line. No answer is no.
+pane_bare() { # pid
+  local line
+  [ -n "$1" ] || return 1
+  line=$(ps -o args= -p "$1" 2>/dev/null) || return 1
+  [[ $line =~ ^-?(/[^\ ]*/)?(sh|bash|zsh|fish|dash|ksh)(\ (-l|-i|-il|-li|--login|--interactive))*\ *$ ]]
+}
+quoted() { jq -rn --arg t "$1" '$t | @sh'; }
+# Starts a command of ours in such a shell, in its place: the tab stays where it is, and closes when the command ends.
+# In one write, after what may stand at the prompt is cleared.
+pane_start() { # session block args...
+  local s=$1 b=$2 line
+  shift 2
+  line="exec env $(quoted "REX_SANDBOX_HOME=$STATE") $(quoted "REX_SANDBOX_MANAGER_AGENT=${REX_SANDBOX_MANAGER_AGENT:-jcode}") $(quoted "$SELF") $*"
+  api block.method "$(jq -cn --arg s "$s" --arg b "$b" --arg l "$line" \
+    '{session_id: $s, block_id: $b, method: "input", args: {parts: [{key: "ctrl+u"}, {paste: $l}, {key: "enter"}]}}')" >/dev/null
+}
 # The board's terminal in a session: the block we labelled so.
 stage_board_tab() { # session
   api_s session.list_blocks "$1" | jq -r '[.blocks[]? | select(.label == "Board") | .block_id][0] // empty'
+}
+# The board's tab is there with a shell in it: the computer was restarted, and the board starts again in it.
+stage_board_back() { # session
+  local b
+  b=$(stage_board_tab "$1")
+  [ -z "$b" ] || ! pane_bare "$(pane_pid "$1" "$b")" || pane_start "$1" "$b" stages --board
 }
 # Closes a heading. Never one in which you opened a tab.
 stage_drop() { # session
