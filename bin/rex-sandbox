@@ -328,40 +328,51 @@ start_vault_session() { # name dir
 # asks for one. What was asked last is in sessions/<name>.until: "<session> <awake|asleep|over> <when it ends>".
 ASLEEP_MINUTES=30
 keep_vault_sessions() {
-  local states f name id sid state now had mode until ends long note
+  local states f pid pids="" failed=0
   command -v "$ONECLI" >/dev/null 2>&1 || return 0
   states=$(provider_states)
-  now=$(date +%s)
+  # Side by side, so that one that is slow to fail takes no time from the others.
   for f in "$STATE"/sessions/*.json; do
     [ -f "$f" ] || continue
-    name=$(jq -r '.name // empty' "$f") id=$(jq -r '.id // empty' "$f") sid=$(jq -r '.onecli_session // empty' "$f")
-    [ -n "$name" ] && [ -n "$id" ] && [ -n "$sid" ] || continue
-    state=$(printf '%s\n' "$states" | awk -v i="$id" '$1 == i { print $2; exit }')
-    note=$STATE/sessions/$name.until had="" mode="" until=0
-    [ ! -f "$note" ] || read -r had mode until <"$note"
-    [ "$had" = "$sid" ] || { mode="" until=0; }
-    [ "$mode" != over ] || continue
-    case "$state" in
-      awake)
-        [ "$mode" != awake ] || [ $((${until:-0} - now)) -lt $((VAULT_HOURS * 1800)) ] || continue
-        long=${VAULT_HOURS}h ends=$((now + VAULT_HOURS * 3600))
-        ;;
-      asleep)
-        [ "$mode" != asleep ] || continue
-        long=${ASLEEP_MINUTES}m ends=$((now + ASLEEP_MINUTES * 60))
-        ;;
-      # On its way to one of these: the next round. So is every one when the provider does not answer.
-      *) continue ;;
-    esac
-    "$ONECLI" sessions extend "$sid" --for "$long" --json >/dev/null 2>&1
-    # 4: it is over, 3: it is not there. Anything else (OneCLI cannot be reached) is tried again in the next round.
-    case $? in
-      0) had="$sid $state $ends" ;;
-      3 | 4) had="$sid over 0" ;;
-      *) continue ;;
-    esac
-    echo "$had" >"$note.new" && mv "$note.new" "$note"
+    keep_vault_session "$f" "$states" "$(date +%s)" &
+    pids="$pids $!"
   done
+  for pid in $pids; do wait "$pid" || failed=1; done
+  return $failed
+}
+keep_vault_session() { # file states now
+  local f=$1 now=$3 name id sid state had="" mode="" until=0 ends long note why
+  name=$(jq -r '.name // empty' "$f") id=$(jq -r '.id // empty' "$f") sid=$(jq -r '.onecli_session // empty' "$f")
+  [ -n "$name" ] && [ -n "$id" ] && [ -n "$sid" ] || return 0
+  state=$(printf '%s\n' "$2" | awk -v i="$id" '$1 == i { print $2; exit }')
+  note=$STATE/sessions/$name.until
+  [ ! -f "$note" ] || read -r had mode until <"$note"
+  [ "$had" = "$sid" ] || { mode="" until=0; }
+  [ "$mode" != over ] || return 0
+  case "$state" in
+    awake)
+      [ "$mode" != awake ] || [ $((${until:-0} - now)) -lt $((VAULT_HOURS * 1800)) ] || return 0
+      long=${VAULT_HOURS}h ends=$((now + VAULT_HOURS * 3600))
+      ;;
+    asleep)
+      [ "$mode" != asleep ] || return 0
+      long=${ASLEEP_MINUTES}m ends=$((now + ASLEEP_MINUTES * 60))
+      ;;
+    # On its way to one of these: the next round. So is every one when the provider does not answer.
+    *) return 0 ;;
+  esac
+  why=$("$ONECLI" sessions extend "$sid" --for "$long" --json 2>&1 >/dev/null)
+  # 4: it is over, 3: it is not there. Anything else (OneCLI cannot be reached) is said, and tried again in the next round.
+  case $? in
+    0) had="$sid $state $ends" ;;
+    3 | 4) had="$sid over 0" ;;
+    *)
+      why=$(printf '%s\n' "$why" | grep '^{' | tail -1 | jq -r '.error // empty' 2>/dev/null)
+      say "the end of the vault session $sid ($name) could not be moved: ${why:-OneCLI gave no reason}"
+      return 1
+      ;;
+  esac
+  echo "$had" >"$note.new" && mv "$note.new" "$note"
 }
 
 # Give the sandbox the session that start_vault_session asked for. The token goes in encrypted with the
