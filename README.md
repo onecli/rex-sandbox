@@ -176,6 +176,8 @@ Sandboxes
   your computer, nothing is sent. The pull request waits until it is answered, CI fails or somebody pushes. **Undo**, or
   `rex-sandbox sent 5 --undo`, takes the note back.
 - **Pull requests** are those of the branches checked out in the sandbox, asked with the `gh` command on your computer.
+  A sandbox whose name begins with `pr-` and a number, as `pr-2033-actions-bump`, also shows that pull request.
+- **Has conflicts** is one that cannot be merged with its base as it is, also when its CI is green.
   Without `gh`, or for a repository it cannot read, there are none.
 - A question is found by how an answer ends: a last line with a question mark, or options that are handed to you ("your
   choice", "if you say a"). One that is put another way is shown as finished.

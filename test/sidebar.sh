@@ -82,6 +82,7 @@ EOF
 cat >"$T/bin/gh" <<'EOF'
 #!/bin/bash
 [ ! -f "$T/no-github" ] || exit 1
+[ "$1 $2" != "pr view" ] || { cat "$T/pr-$3" 2>/dev/null; exit; }
 case "$1" in api) echo me ;; *) cat "$T/prs" ;; esac
 EOF
 cat >"$T/self" <<'EOF'
@@ -174,6 +175,12 @@ has "GitHub does not answer" '⛵ web [✅ #5 ready (guy pushed)]'
 echo "ok (a pull request and who pushed to it, which stay when GitHub does not answer)"
 
 rm -f "$T/no-github"
+echo '{"number": 20, "url": "https://github.com/o/r/pull/20", "state": "OPEN", "isDraft": false, "mergeable": "CONFLICTING", "statusCheckRollup": [{"conclusion": "SUCCESS"}], "commits": [{"oid": "d1", "authors": [{"login": "dependabot[bot]"}]}]}' >"$T/pr-20"
+as 'stage_pulls pr-20-x me "$(cat "$T/web.seen")" | tee "$ST/pr-20-x.prs"; touch "$T/no-github"; stage_pulls pr-20-x me "$(cat "$T/web.seen")"'
+rm -f "$T/no-github"
+[ "$(jq -r 'map("\(.number) \(.conflict)") | join(",")' "$T/out" | tr '\n' '/')" = "20 true,5 null/20 true,5 null/" ] || fail "the pull request a sandbox is named after" "$(cat "$T/out" "$T/err")" "20 and 5, twice"
+as 'rm -f "$ST/pr-20-x.prs"'
+echo "ok (the pull request a sandbox is named after, also when GitHub does not answer)"
 as 'cmd_sent 7'
 case "$(cat "$T/err")" in *"no open pull request 7"*) ;; *) fail "sent, one that is not there" "$(cat "$T/err")" "no open pull request 7" ;; esac
 as 'cmd_sent "#5"' || fail "sent" "$(cat "$T/err")" "exit 0"

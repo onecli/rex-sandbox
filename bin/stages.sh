@@ -45,13 +45,35 @@ file_time() { stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null || echo
 
 # The pull requests of the branches checked out in a sandbox, asked of GitHub. No answer is not "none": what was last
 # known stands. A trunk is nobody's work.
+STAGE_FIELDS=number,url,state,isDraft,author,mergeable,reviewDecision,reviewRequests,reviews,statusCheckRollup,commits
 stage_pulls() { # name me repos.json
+  local name=$1 me=$2 known all n
+  known=$(cat "$ST/$name.prs" 2>/dev/null)
+  [ -n "$known" ] || known='[]'
+  all=$(stage_pulls_of_branches "$@")
+  # The one that the sandbox is named after, when it is not one of those: somebody else's that is looked at here.
+  n=$(jq -r --arg n "$name" "$(rules) [named(\$n)][0] // empty | [.repo, .branch, .dir, (.number | tostring)] | join(\"\u001f\")" <<<"$3" 2>/dev/null)
+  if [ -n "$n" ]; then
+    local repo branch dir number got
+    IFS=$'\037' read -r repo branch dir number <<<"$n"
+    if ! jq -e --argjson n "$number" --arg r "$repo" 'any(.[]; .number == $n and .of[0] == $r)' <<<"${all:-[]}" >/dev/null; then
+      if got=$(gh pr view "$number" -R "$repo" --json "$STAGE_FIELDS" 2>/dev/null) && [ -n "$got" ]; then
+        got=$(jq -c --arg me "$me" --arg r "$repo" --arg b "#$number" --arg d "$dir" "$(rules) [.] | pulls(\$me; \$r; \$b; \$d)" <<<"$got")
+      else
+        got=$(jq -c --arg r "$repo" --arg b "#$number" '[.[] | select(.of == [$r, $b])]' <<<"$known")
+      fi
+      all=$(printf '%s\n%s\n' "${all:-[]}" "${got:-[]}" | jq -cs 'add | unique_by(.url) | sort_by(-.number)')
+    fi
+  fi
+  jq -c --argjson known "$known" "$(rules) kept(\$known)" <<<"${all:-[]}"
+}
+stage_pulls_of_branches() { # name me repos.json
   local name=$1 me=$2 repo branch dir got known
   known=$(cat "$ST/$name.prs" 2>/dev/null)
   while IFS=$'\037' read -r repo branch dir; do
     case "$branch" in "" | main | master) continue ;; esac
     if got=$(gh pr list -R "$repo" --head "$branch" --state all --limit 1 \
-      --json number,url,state,isDraft,author,reviewDecision,reviewRequests,reviews,statusCheckRollup,commits 2>/dev/null) && [ -n "$got" ]; then
+      --json "$STAGE_FIELDS" 2>/dev/null) && [ -n "$got" ]; then
       printf '%s' "$got" | jq -c --arg me "$me" --arg r "$repo" --arg b "$branch" --arg d "$dir" "$(rules) pulls(\$me; \$r; \$b; \$d)"
     else
       printf '%s' "${known:-[]}" | jq -c --arg r "$repo" --arg b "$branch" '[.[] | select(.of == [$r, $b])]'

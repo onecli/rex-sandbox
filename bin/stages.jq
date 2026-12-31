@@ -33,7 +33,7 @@ def question:
 
 # ---- pull requests
 
-# From what gh answers for a branch: {number, url, state, draft, asked, review, ci, by, with}. "by" is who pushed last, when it
+# From what gh answers for a branch: {number, url, state, draft, asked, review, ci, conflict, by, with}. "by" is who pushed last, when it
 # was not you. "with" is who has your pull request in hand though nobody was asked: a teammate who pushed last, or who
 # reviewed the last commit (by the commit, not the time: one made before a review can be pushed after it). A bot has
 # nothing in hand, and what somebody else opened waits for you.
@@ -44,6 +44,8 @@ def pulls($me; $repo; $branch; $dir):
           (any(.[]; . == "FAILURE" or . == "ERROR" or . == "TIMED_OUT") | not) then "running"
         # Only what is known to be good is green: a check that was cancelled, or an answer not known here, is not.
         elif all(.[]; . == "SUCCESS" or . == "NEUTRAL" or . == "SKIPPED") then "green" else "red" end),
+    # GitHub works this out when it is asked, and until then it says that it does not know: null.
+    conflict: (if .mergeable == "CONFLICTING" then true elif .mergeable == "MERGEABLE" then false else null end),
     by: (((.commits // []) | last | .authors // [] | first | .login // "") | if . == "" or . == $me then null else . end),
     with: (((.commits // []) | last // {}) as $c | ($c.authors // [] | first | .login // "") as $by
       | if $me == "" or (.author.login // "") != $me then null
@@ -53,6 +55,15 @@ def pulls($me; $repo; $branch; $dir):
             | select((.author.login // "") != $me and .state != "DISMISSED" and (.commit.oid // "") != "" and .commit.oid == $c.oid)
             | .author.login] | last end),
     head: ((.commits // []) | last | .oid // null), of: [$repo, $branch], dir: $dir}];
+
+# What GitHub does not know at the moment is as it was, for as long as nothing was pushed. Else the board would go back and
+# forth each time that main moves.
+def kept($known): map(if .conflict == null then . as $p
+  | .conflict = ([$known[] | select(.url == $p.url and .head == $p.head) | .conflict] | first) else . end);
+# The pull request that a sandbox is named after: "pr-2033-actions-bump" is about #2033. {repo, branch, dir, number}, of the
+# repository in which the sandbox has the branch of its own name, or else its first.
+def named($name): .repos // [] | ($name | capture("^pr-(?<n>[0-9]+)(-|$)") | .n | tonumber) as $n
+  | (([.[] | select(.[1] == $name)] + .) | first) // empty | {repo: .[0], branch: .[1], dir: .[2], number: $n};
 
 # You sent it to review where GitHub does not see it, as in a chat, and said so ("rex-sandbox sent"). $sent has the commit
 # it was sent at, by address: {<url>: {head, at}}. A push after that takes it back.
@@ -71,9 +82,9 @@ def review: if .sent and .with == null and .asked == 0 then "sent to review"
   else "in review" + (if .with and .by == null then " by " + .with else "" end) end;
 # The button that the board has for each: it was sent to review, or that was a mistake.
 def acts: [.[] | select(.state == "OPEN" and .ci == "green" and (.draft | not) and .head != null
-    and .review != "APPROVED" and .review != "CHANGES_REQUESTED" and .with == null and .asked == 0)
+    and .conflict != true and .review != "APPROVED" and .review != "CHANGES_REQUESTED" and .with == null and .asked == 0)
   | {act: (if .sent then "unsent" else "sent" end), pr: pr, url}];
-def why: if .ci == "running" then "CI running" elif held then review else "draft" end;
+def why: if .conflict then "has conflicts" elif .ci == "running" then "CI running" elif held then review else "draft" end;
 def pushed: [.[] | select(.by) | .by] | unique | if length > 0 then " (" + join(", ") + " pushed)" else "" end;
 
 # ---- one tab: its agent (or none), its pull requests, how many helpers of that agent are at work
@@ -82,16 +93,18 @@ def tab($agent; $prs; $helpers):
   ([$prs[] | select(.state == "OPEN")]) as $open
   | ("\($helpers) helper\(if $helpers == 1 then "" else "s" end)") as $helped
   | ([$open[] | select(.ci == "red")] | first) as $red
+  | ([$open[] | select(.conflict)] | first) as $conflict
   | ([$open[] | select(.review == "CHANGES_REQUESTED")] | first) as $changes
   | ([$open[] | select(.review == "APPROVED" and .ci == "green" and (.draft | not))] | first) as $approved
   # Green, not a draft, and nobody else has it in hand: it waits for you, not for a review.
-  | [$open[] | select(.ci == "green" and (.draft | not) and (held | not))] as $ready
+  | [$open[] | select(.ci == "green" and (.conflict | not) and (.draft | not) and (held | not))] as $ready
   | ([$open[] | select(. as $p | any($ready[]; .url == $p.url) | not)] | map("\(pr) \(why)") | join(", ")) as $rest
   | (if $agent and ($agent.busy | not) then $agent.asks // ($agent.last | question) else null end) as $asks
   | if $asks then {stage: "needs", rank: 0, say: "❓ \($asks)", state: "blocked:kind=question"}
     elif $agent.busy then {stage: "working", rank: 0, say: "⏳ at work\(if $helpers > 0 then ", " + $helped else "" end)", state: "working"}
     elif $helpers > 0 then {stage: "working", rank: 0, say: "⏳ \($helped) at work", state: "working"}
     elif $red then {stage: "needs", rank: 1, say: "⚠️ \($red | pr) CI is red\([$red] | pushed)", state: "blocked"}
+    elif $conflict then {stage: "needs", rank: 1, say: "⚠️ \($conflict | pr) has conflicts\([$conflict] | pushed)", state: "blocked"}
     elif $changes then {stage: "needs", rank: 1, say: "⚠️ \($changes | pr) changes asked", state: "blocked"}
     elif $approved then {stage: "needs", rank: 2, say: "✅ \($approved | pr) approved, merge?", state: "idle"}
     elif $ready != [] then {stage: "needs", rank: 2, state: "idle",
@@ -107,7 +120,7 @@ def tab($agent; $prs; $helpers):
 def under($prs):
   . as $say | [$prs[] | select(.state == "OPEN")] as $open
   | if all($open[]; pr as $n | $say | test($n + "\\b")) then "" else
-      [$open[] | pr + " " + (if .ci == "red" then "CI is red" elif .ci == "running" then "CI running"
+      [$open[] | pr + " " + (if .ci == "red" then "CI is red" elif .conflict then "has conflicts" elif .ci == "running" then "CI running"
         elif .review == "CHANGES_REQUESTED" then "changes asked" elif .review == "APPROVED" then "approved"
         elif .draft then "draft" elif held then review else "ready" end)] | join("  ") + ($open | pushed) end;
 

@@ -135,6 +135,16 @@ is "sent, and then: approved, changes asked, red, a teammate has it" \
 is "a note is over once it is red, answered or merged, and the others stand" \
   '[P(1; "/h"), (P(2; "/h") | .ci = "red"), (P(3; "/h") | .review = "CHANGES_REQUESTED"), (P(4; "/h") | .state = "MERGED")] as $p
     | {u1: 1, u2: 1, u3: 1, u4: 1, u9: 1} | still_sent($p) | keys | join(" ")' 'u1 u9'
+is "green, but it cannot be merged: it needs you, and has no button" \
+  'B([T("a"; "/h")]; [A("a"; "ok"; false; null)]; [P(5; "/h") + {conflict: true, head: "c1"}]) | box | show + " " + (.tabs[0].acts | length | tostring)' 'needs: w1 ⚠️ #5 has conflicts 0'
+is "at work, with conflicts: in the line under it" \
+  'B([T("a"; "/h")]; [A("a"; ""; true; null)]; [P(5; "/h") + {conflict: true}]) | box | .tabs[0].under' '#5 has conflicts'
+is "what gh says of conflicts" \
+  '[{mergeable: "CONFLICTING"}, {mergeable: "MERGEABLE"}, {mergeable: "UNKNOWN"}] | pulls("me"; "o/r"; "b"; "/h") | map(.conflict) | tostring' '[true,false,null]'
+is "GitHub does not know for a moment: as it was, until a push" \
+  '[{url: "u", head: "c1", conflict: null}, {url: "v", head: "c2", conflict: null}] | kept([{url: "u", head: "c1", conflict: true}, {url: "v", head: "c1", conflict: true}]) | map(.conflict) | tostring' '[true,null]'
+is "a sandbox named after a pull request" \
+  '{repos: [["o/kb", "main", "/kb"], ["o/r", "pr-20-x", "/r"]]} | [named("pr-20-x"), named("pr-7"), named("pr-next"), named("api")] | map("\(.repo) \(.number)") | join(", ")' 'o/r 20, o/kb 7'
 is "its button, and the one that undoes it" \
   "[P(5; \"/h\"), P(6; \"/h\") | .head = \"c1\"] | sent($snt) | [B([T(\"a\"; \"/h\")]; [A(\"a\"; \"ok\"; false; null)]; .) | box | .since = 0] | board(0; 120; 40) | [.hits[] | select(.act) | \"\(.act) \(.url) \(.to - .from + 1)\"] | join(\", \")" \
   'unsent u5 4, sent u6 16'
