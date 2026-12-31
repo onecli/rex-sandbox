@@ -259,7 +259,7 @@ stage_drop() { # session
 }
 
 stage_off() {
-  local shown key was set id cur own i
+  local shown key was set id cur i
   rm -f "$ST/on"
   # A round that is under way ends first, or it would make the headings again. A lock that was left is taken over after
   # two minutes, which "find" counts as three on Linux (whole minutes, more than two), so this waits longer than that.
