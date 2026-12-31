@@ -136,8 +136,8 @@ blank to tell the agent yourself. From a shell it is `--repo`, `--agent` (`jcode
 what it is up to. It is off until you turn it on, and needs Rex 1.1.
 
 ```
-Board
-  All sandboxes
+Sandboxes
+  Board
 🟠 NEEDS YOU
 ⛵ api-fix
   ❓ Which database should I use?
@@ -153,7 +153,7 @@ Board
 | --- | --- |
 | 🟠 NEEDS YOU | An agent asks something or leaves you a choice (❓), CI failed or changes were asked (⚠️), a pull request is green and waits for nobody else (✅), an agent finished and has no pull request (👀) |
 | 🔵 WORKING | An agent, or a helper it started, is at work (⏳) |
-| ⚪ WAITING | CI runs, somebody was asked to review, or it is a draft (🕐) |
+| ⚪ WAITING | CI runs, somebody else has it in review, or it is a draft (🕐) |
 | 🟢 DONE | Its pull requests are merged or closed (🏁) |
 | ⚫ NOT KNOWN | Nothing was started, or it slept before it was ever looked at |
 
@@ -168,7 +168,16 @@ Board
 - **Which agents:** jcode, whose sessions are read in the sandbox, and Claude Code, which tells Rex itself. Of another
   agent only its pull request shows, unless it tells Rex too
   ([Program Status Protocol](https://www.superlogical.com/rex/docs/build/program-status)).
+- **In review** is your pull request when somebody was asked to review it, and also when nobody was: a teammate pushed
+  last, or reviewed it after the last push. Your next push takes it back, and an approval or a red check shows under
+  NEEDS YOU as ever. Bots do not count.
+- **Sent to review** is for when you ask for a review in a chat, which GitHub does not see. The board has a button under
+  each pull request that is ready: click it, or press `s` and its number, or run `rex-sandbox sent 5`. It is a note on
+  your computer, nothing is sent. The pull request waits until it is answered, CI fails or somebody pushes. **Undo**, or
+  `rex-sandbox sent 5 --undo`, takes the note back.
 - **Pull requests** are those of the branches checked out in the sandbox, asked with the `gh` command on your computer.
+  A sandbox whose name begins with `pr-` and a number, as `pr-2033-actions-bump`, also shows that pull request.
+- **Has conflicts** is one that cannot be merged with its base as it is, also when its CI is green.
   Without `gh`, or for a repository it cannot read, there are none.
 - A question is found by how an answer ends: a last line with a question mark, or options that are handed to you ("your
   choice", "if you say a"). One that is put another way is shown as finished.
@@ -235,6 +244,50 @@ Inside a session nothing is special. The vault is already connected:
 curl https://api.github.com/user     # answered with the GitHub key in your vault, which the sandbox never sees
 onecli status                        # the session this sandbox holds
 ```
+
+### The board and the manager
+
+With many sandboxes at work, two things keep you from walking through them one by one. Both are off until you turn
+them on.
+
+```sh
+rex-sandbox stages on      # the board: every sandbox by where its work stands, the ones that need you first
+rex-sandbox manager on     # the manager: an agent in a tab of yours that keeps the work moving
+```
+
+The manager's tab has your instructions above and the agent below. The instructions are one file of plain words,
+`~/.config/rex-sandbox/manager/instructions.md`. Press `e` in the upper pane to change them, and the manager reads
+them at once. It begins with an example:
+
+```
+Keep everything moving so I don't have to chase it.
+
+- If CI fails on a pull request, tell the agent that works on it to look into it and fix it.
+- If an agent stopped and its work is not finished, tell it to go on.
+```
+
+The manager is not asked anything on a timer. After each look at the sandboxes, plain code compares the board with
+what the manager was last told, and it is told only what is news: an agent asks, CI turned red, an agent stopped with
+its work open, a pull request was merged. No change costs nothing.
+
+It acts with two commands, which you can use yourself:
+
+```sh
+rex-sandbox tell api "CI is red on #5: the test of names fails. Fix it."   # typed to that sandbox's agent, and sent
+rex-sandbox look api                                                       # the last screen of that agent
+```
+
+- An agent at work is left alone, and a sandbox that sleeps is not woken.
+- `tell` refuses to ask an agent to merge, release, delete or force-push, and refuses a fourth time about the same
+  thing. This guards against mistakes. It is not a wall: the manager runs on this computer, as you.
+- Every `tell` is written to `manager/log.jsonl`, and `rex-sandbox manager` shows the last ones.
+- `rex-sandbox manager on --dry` opens nothing and sends nothing. What the manager would be told is written to
+  `manager/outbox`, to see how often that is before you let it act.
+- A tab of the manager that you closed is opened again within a minute, with a new agent that is told where things
+  stand. `rex-sandbox manager off` is what stops it.
+- After a restart of the computer or of Rex, the board, your instructions and the manager start again in their tabs,
+  and the manager goes on in the conversation that it had (with jcode or Claude Code. Another agent begins anew).
+- Its tab is beside the board, in the session **Sandboxes**. `stages off` closes the board alone, not the manager.
 
 ## Sleeping and waking
 

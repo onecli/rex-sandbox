@@ -16,6 +16,10 @@
 #   rex-sandbox asleep <name>    (opened by "tabs") the note in a sleeping sandbox's tab. Enter wakes it
 #   rex-sandbox paste <name>     (run by the plugin at Cmd+V) send the clipboard's picture or files to the sandbox
 #   rex-sandbox state <name>     awake, asleep, starting or gone, as the provider says
+#   rex-sandbox manager on|off   an agent in a tab of yours that is told what changes on the board (see bin/manager.sh)
+#   rex-sandbox tell <name> [tab] <text>   type a message to the agent of a sandbox, and send it
+#   rex-sandbox look <name> [tab]          the last screen of that agent
+#   rex-sandbox sent <pull request> [--undo]   the board says that you sent it to review. Nothing is sent
 #
 # Add --json to new, list, wake and projects for one JSON answer on standard output.
 # Settings come from flags, then REX_SANDBOX_* variables, then ~/.config/rex-sandbox/config (KEY=value lines).
@@ -1540,11 +1544,23 @@ case "$cmd" in
     . "$ROOT/bin/stages.sh"
     cmd_stages "$@"
     ;;
+  sent)
+    # shellcheck source=stages.sh
+    . "$ROOT/bin/stages.sh"
+    cmd_sent "$@"
+    ;;
+  manager | tell | look)
+    # shellcheck source=stages.sh
+    . "$ROOT/bin/stages.sh"
+    # shellcheck source=manager.sh
+    . "$ROOT/bin/manager.sh"
+    "cmd_$cmd" "$@"
+    ;;
   projects) cmd_projects "$@" ;;
   asleep) cmd_asleep "$@" ;;
   paste) cmd_paste "$@" ;;
   refresh) cmd_refresh "$@" ;;
   doctor) cmd_doctor "$@" ;;
-  help | -h | --help) sed -n '2,21p' "$SELF" | sed 's/^# \{0,1\}//' ;;
+  help | -h | --help) sed -n '2,25p' "$SELF" | sed 's/^# \{0,1\}//' ;;
   *) die "unknown command $cmd. Try: rex-sandbox help" ;;
 esac
