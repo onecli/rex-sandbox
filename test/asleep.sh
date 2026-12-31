@@ -27,6 +27,7 @@ tabs() {
   rm -rf "$tmp/sessions" && mkdir -p "$tmp/sessions"
   cat >"$tmp/init.lua" <<EOF
 local program, ask
+local vault, ran = nil, {}
 local on, every, opened, closed, asked, active = {}, nil, {}, {}, 0, "w1"
 local provider = "asleep"
 local t1 = { block_id = "t1", label = "shell", host = "h1", window_id = "w1" }
@@ -56,8 +57,8 @@ local fake = {
   args = { state = "$tmp", self = "rex-sandbox", icon = "⛵", env = "{}" }, json = rex.json,
   log = function() end, sleep = function() end, stop = function() end,
   on = function(name, f) on[name] = f end,
-  every = function(s, f) if s == 20 then ask = f else every = f end end,
-  exec = function() asked = asked + 1; return { ok = true, stdout = provider .. "\n" } end,
+  every = function(s, f) if s == 20 then ask = f else vault, every = vault or f, f end end,
+  exec = function(a) asked = asked + 1; ran[asked] = table.concat(a, " "); return { ok = true, stdout = provider .. "\n" } end,
   call = function(method, a)
     if method == "hosts.list" then return { hosts = { { id = "h1", label = "api-fix", endpoints = { "ssh://api-fix.rex-sandbox/x" } } } } end
     if method == "session.list" then return { sessions = { { session_id = "s1", label = label } } } end
@@ -143,6 +144,9 @@ tabs "asleep: a note takes the terminal's place, and gives it back" '
   is("the focus", focus.w1, "t1")
   lost()
   is("asleep again", #opened, 2)'
+tabs "every minute the ends of the vault sessions are looked at" '
+  vault()
+  is("ran", table.concat(ran, ","), "rex-sandbox vault --round")'
 tabs "the note runs under the name of the agent that was open, for its icon" '
   program = { foreground = { name = "claude", argv0 = "/usr/local/bin/claude" } }
   ask()
